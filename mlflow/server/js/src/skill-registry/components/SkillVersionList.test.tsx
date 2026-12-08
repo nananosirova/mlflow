@@ -100,4 +100,12 @@ describe('SkillVersionList', () => {
     await userEvent.keyboard('{Enter}');
     expect(onSelectVersion).toHaveBeenCalledWith(1);
   });
+
+  it('renders no checkboxes', () => {
+    renderVersionList({
+      versions: [createMockSkillVersion({ version: 2 }), createMockSkillVersion({ version: 1 })],
+      selectedVersion: 2,
+    });
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+  });
 });
