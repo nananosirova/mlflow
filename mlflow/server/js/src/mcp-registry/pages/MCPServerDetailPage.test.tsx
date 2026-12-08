@@ -1,4 +1,4 @@
-import { describe, it, expect, jest } from '@jest/globals';
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'react-intl';
@@ -38,6 +38,30 @@ jest.mock('../../experiment-tracking/pages/experiment-evaluation-datasets-v2/com
     onChange: (next: string) => void;
   }) => <textarea aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.target.value)} />,
 }));
+
+const mockTracesV3Logs = jest.fn();
+jest.mock('../../experiment-tracking/components/experiment-page/components/traces-v3/TracesV3Logs', () => ({
+  TracesV3Logs: (props: any) => {
+    mockTracesV3Logs(props);
+    return <div data-testid="traces-v3-logs" />;
+  },
+}));
+
+jest.mock('../../experiment-tracking/components/experiment-page/components/traces-v3/TracesV3DateSelector', () => ({
+  TracesV3DateSelector: () => <div data-testid="traces-date-selector" />,
+}));
+
+const expectTracesFilteredByVersions = (...versions: string[]) =>
+  expect(mockTracesV3Logs).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      workspaceWide: true,
+      disableActions: true,
+      additionalFilters: [
+        { column: 'mcp_server', operator: '=', value: 'dev.mainline/mcp' },
+        ...versions.map((version) => ({ column: 'mcp_server.version', operator: '=', value: version })),
+      ],
+    }),
+  );
 
 const mockServer = createMockMCPServer({
   name: 'dev.mainline/mcp',
@@ -87,6 +111,10 @@ const defaultHandlers = [
 
 describe('MCPServerDetailPage', () => {
   const server = setupServer(...defaultHandlers);
+
+  beforeEach(() => {
+    mockTracesV3Logs.mockClear();
+  });
 
   const renderPage = (initialEntries = ['/mcp-registry/dev.mainline%2Fmcp']) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -557,6 +585,151 @@ describe('MCPServerDetailPage', () => {
     await userEvent.click(screen.getByText('Compare'));
     await waitFor(() => {
       expect(screen.getByText(/Comparing version/)).toBeInTheDocument();
+    });
+  });
+
+  it('offers a Traces mode next to Preview and Compare, starting in Preview', async () => {
+    renderPage();
+    expect(await screen.findByText('Viewing version 1')).toBeInTheDocument();
+
+    expect(screen.getByRole('radio', { name: 'Preview' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Traces' })).toBeEnabled();
+    expect(screen.getByRole('radio', { name: 'Traces' })).not.toBeChecked();
+    expect(screen.queryByTestId('traces-v3-logs')).not.toBeInTheDocument();
+    expect(mockTracesV3Logs).not.toHaveBeenCalled();
+  });
+
+  it('offers Traces mode for a server without versions, showing every trace linked to it', async () => {
+    server.use(getMockedSearchMCPServerVersionsResponse([]));
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Mainline').length).toBeGreaterThanOrEqual(1);
+    });
+    await userEvent.click(screen.getByRole('radio', { name: 'Traces' }));
+
+    expect(await screen.findByTestId('traces-v3-logs')).toBeInTheDocument();
+    expectTracesFilteredByVersions();
+    expect(screen.getByRole('checkbox', { name: 'Select all versions' })).toBeDisabled();
+  });
+
+  describe('Traces mode', () => {
+    const version2 = createMockMCPServerVersion({
+      name: 'dev.mainline/mcp',
+      version: '2',
+      status: MCPStatus.DRAFT,
+      server_json: {
+        name: 'dev.mainline/mcp',
+        version: '2.0.0',
+        title: 'Mainline v2',
+        description: 'Updated version.',
+      },
+    });
+    const version3 = createMockMCPServerVersion({ name: 'dev.mainline/mcp', version: '3', status: MCPStatus.DRAFT });
+
+    const selectAll = () => screen.getByRole('checkbox', { name: 'Select all versions' });
+    const versionCheckbox = (version: string) => screen.getByRole('checkbox', { name: `Select version ${version}` });
+
+    const openTraces = async (initialEntries?: string[]) => {
+      server.use(getMockedSearchMCPServerVersionsResponse([version3, version2, mockVersion]));
+      renderPage(initialEntries);
+      expect(await screen.findByText(/Viewing version/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('radio', { name: 'Traces' }));
+      expect(await screen.findByTestId('traces-v3-logs')).toBeInTheDocument();
+    };
+
+    it('starts with nothing ticked and shows every trace linked to the server', async () => {
+      await openTraces();
+
+      expect(screen.getByRole('radio', { name: 'Traces' })).toBeChecked();
+      expect(screen.queryByText(/Viewing version/)).not.toBeInTheDocument();
+      expectTracesFilteredByVersions();
+      expect(selectAll()).not.toBeChecked();
+      expect(selectAll()).not.toBePartiallyChecked();
+      ['1', '2', '3'].forEach((version) => expect(versionCheckbox(version)).not.toBeChecked());
+    });
+
+    it('narrows the traces to the ticked versions, in the order of the list', async () => {
+      await openTraces();
+
+      await userEvent.click(versionCheckbox('1'));
+      await waitFor(() => expectTracesFilteredByVersions('1'));
+      expect(versionCheckbox('1')).toBeChecked();
+      expect(selectAll()).toBePartiallyChecked();
+
+      await userEvent.click(versionCheckbox('3'));
+      await waitFor(() => expectTracesFilteredByVersions('3', '1'));
+
+      await userEvent.click(versionCheckbox('1'));
+      await waitFor(() => expectTracesFilteredByVersions('3'));
+
+      await userEvent.click(versionCheckbox('3'));
+      await waitFor(() => expectTracesFilteredByVersions());
+      expect(selectAll()).not.toBePartiallyChecked();
+    });
+
+    it('ticks a version when its row is clicked, without changing the previewed version', async () => {
+      await openTraces(['/mcp-registry/dev.mainline%2Fmcp?version=2']);
+
+      await userEvent.click(screen.getByText('Mainline v2'));
+      await waitFor(() => expectTracesFilteredByVersions('2'));
+      expect(versionCheckbox('2')).toBeChecked();
+
+      await userEvent.click(screen.getByText('3'));
+      await waitFor(() => expectTracesFilteredByVersions('3', '2'));
+
+      await userEvent.click(screen.getByText('Mainline v2'));
+      await waitFor(() => expectTracesFilteredByVersions('3'));
+      expect(versionCheckbox('2')).not.toBeChecked();
+
+      await userEvent.click(screen.getByRole('radio', { name: 'Preview' }));
+
+      expect(await screen.findByText('Viewing version 2')).toBeInTheDocument();
+      expect(screen.queryByTestId('traces-v3-logs')).not.toBeInTheDocument();
+    });
+
+    it('cycles the header checkbox through none, some and all', async () => {
+      await openTraces();
+
+      await userEvent.click(selectAll());
+      await waitFor(() => expectTracesFilteredByVersions('3', '2', '1'));
+      expect(selectAll()).toBeChecked();
+      expect(selectAll()).not.toBePartiallyChecked();
+
+      await userEvent.click(versionCheckbox('2'));
+      await waitFor(() => expectTracesFilteredByVersions('3', '1'));
+      expect(selectAll()).not.toBeChecked();
+      expect(selectAll()).toBePartiallyChecked();
+
+      // From the dash the header ticks the rest.
+      await userEvent.click(selectAll());
+      await waitFor(() => expectTracesFilteredByVersions('3', '2', '1'));
+      expect(selectAll()).toBeChecked();
+
+      await userEvent.click(selectAll());
+      await waitFor(() => expectTracesFilteredByVersions());
+      expect(selectAll()).not.toBeChecked();
+      expect(selectAll()).not.toBePartiallyChecked();
+    });
+
+    it('shows the checkboxes only in Traces mode and keeps the ticks while the mode changes', async () => {
+      await openTraces();
+      await userEvent.click(versionCheckbox('1'));
+      await waitFor(() => expectTracesFilteredByVersions('1'));
+
+      await userEvent.click(screen.getByRole('radio', { name: 'Compare' }));
+      expect(await screen.findByText(/Comparing version/)).toBeInTheDocument();
+      expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+
+      await userEvent.click(screen.getByRole('radio', { name: 'Preview' }));
+      expect(await screen.findByText(/Viewing version/)).toBeInTheDocument();
+      expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+      expect(screen.getByRole('row', { selected: true })).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('radio', { name: 'Traces' }));
+      expect(await screen.findByTestId('traces-v3-logs')).toBeInTheDocument();
+      expect(versionCheckbox('1')).toBeChecked();
+      expectTracesFilteredByVersions('1');
     });
   });
 

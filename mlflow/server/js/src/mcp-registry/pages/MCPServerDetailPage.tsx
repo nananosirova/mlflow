@@ -5,6 +5,7 @@ import {
   Button,
   ColumnsIcon,
   DropdownMenu,
+  ForkHorizontalIcon,
   GenericSkeleton,
   Header,
   OverflowIcon,
@@ -41,9 +42,11 @@ import { useEditServerModal } from '../hooks/useEditServerModal';
 import { MCPServerVersionList } from '../components/MCPServerVersionList';
 import { MCPServerVersionDetail } from '../components/MCPServerVersionDetail';
 import { MCPServerVersionCompare } from '../components/MCPServerVersionCompare';
+import { MCPServerVersionTracesView } from '../components/MCPServerVersionTracesView';
 import { MCPServerTagsBox } from '../components/MCPServerTagsBox';
 import { MCPServerDetailViewMode, MCPStatus } from '../types';
 import { useMCPServerDetailViewState } from '../hooks/useMCPServerDetailViewState';
+import { useMCPServerTracedVersions } from '../hooks/useMCPServerTracedVersions';
 import { useSelectedMCPServerVersion } from '../hooks/useSelectedMCPServerVersion';
 import { formatStatusLabel, LATEST_ALIAS, resolveDisplayName, STATUS_TAG_COLOR } from '../utils';
 import { lineClampStyles } from '../styles';
@@ -83,10 +86,12 @@ const MCPServerDetailPage = () => {
 
   const { canUpdate, canDelete, isDimmed } = useServerState(server);
 
-  const { viewState, setPreviewMode, setCompareMode, setComparedVersion, switchSides } = useMCPServerDetailViewState(
+  const { viewState, setPreviewMode, setCompareMode, setTracesMode, setComparedVersion, switchSides } =
+    useMCPServerDetailViewState(versions, selectedVersion, setSelectedVersion);
+
+  const { tracedVersions, toggleTracedVersion, toggleAllTracedVersions } = useMCPServerTracedVersions(
+    serverName,
     versions,
-    selectedVersion,
-    setSelectedVersion,
   );
 
   const currentVersion = versions?.find((v) => v.version === selectedVersion);
@@ -340,6 +345,12 @@ const MCPServerDetailPage = () => {
                   <FormattedMessage defaultMessage="Compare" description="MCP server detail compare tab" />
                 </div>
               </SegmentedControlButton>
+              <SegmentedControlButton value={MCPServerDetailViewMode.TRACES} onClick={setTracesMode}>
+                <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.xs }}>
+                  <ForkHorizontalIcon />
+                  <FormattedMessage defaultMessage="Traces" description="MCP server detail traces tab" />
+                </div>
+              </SegmentedControlButton>
             </SegmentedControlGroup>
           </div>
           <Spacer shrinks={false} size="sm" />
@@ -358,6 +369,9 @@ const MCPServerDetailPage = () => {
               mode={viewState.mode}
               onSelectVersion={setSelectedVersion}
               onSelectComparedVersion={setComparedVersion}
+              tracedVersions={tracedVersions}
+              onToggleTracedVersion={toggleTracedVersion}
+              onToggleAllTracedVersions={toggleAllTracedVersions}
               isLoading={versionsLoading}
               serverDisplayName={displayName}
               aliasesByVersion={aliasesByVersion}
@@ -384,6 +398,8 @@ const MCPServerDetailPage = () => {
               comparedEndpoints={comparedEndpoints}
               onSwitchSides={switchSides}
             />
+          ) : viewState.mode === MCPServerDetailViewMode.TRACES ? (
+            <MCPServerVersionTracesView serverName={serverName} versions={tracedVersions} />
           ) : (
             <MCPServerVersionDetail
               server={server}

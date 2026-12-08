@@ -1567,6 +1567,10 @@
     "defaultMessage": "No value",
     "description": "Eval-runs chart tooltip: shown when a run has no value for an assessment"
   },
+  "31eO07": {
+    "defaultMessage": "Select version {version}",
+    "description": "Aria label for the checkbox of a row of the MCP server versions table in traces mode"
+  },
   "3253th": {
     "defaultMessage": "Trace archival retention update failed",
     "description": "Partial save status message when experiment trace archival retention update fails"
@@ -12771,6 +12775,10 @@
     "defaultMessage": "String",
     "description": "String select menu option for assessment data type"
   },
+  "cBZ2KP": {
+    "defaultMessage": "Traces",
+    "description": "MCP server detail traces tab"
+  },
   "cBlZb0": {
     "defaultMessage": "Status",
     "description": "Column header for run status in the evaluation runs table"
@@ -13778,6 +13786,10 @@
   "f6B8LJ": {
     "defaultMessage": "Numeric",
     "description": "Review question input type: numeric"
+  },
+  "f76DKs": {
+    "defaultMessage": "Select all versions",
+    "description": "Aria label for the select-all checkbox of the MCP server versions table in traces mode"
   },
   "fA4gWb": {
     "defaultMessage": "Select view",

@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Empty, Tag, Typography, useDesignSystemTheme } from '@databricks/design-system';
 import { FormattedMessage, useIntl } from 'react-intl';
 
@@ -64,6 +64,9 @@ export const MCPServerVersionList = ({
   mode = MCPServerDetailViewMode.PREVIEW,
   onSelectVersion,
   onSelectComparedVersion,
+  tracedVersions,
+  onToggleTracedVersion,
+  onToggleAllTracedVersions,
   isLoading,
   serverDisplayName,
   aliasesByVersion,
@@ -75,12 +78,39 @@ export const MCPServerVersionList = ({
   mode?: MCPServerDetailViewMode;
   onSelectVersion: (version: string) => void;
   onSelectComparedVersion?: (version: string) => void;
+  /** The versions ticked in the traces mode, where the rows have checkboxes instead of being selectable. */
+  tracedVersions?: string[];
+  onToggleTracedVersion?: (version: string) => void;
+  onToggleAllTracedVersions?: () => void;
   isLoading?: boolean;
   serverDisplayName: string;
   aliasesByVersion: Record<string, string[]>;
   hasMoreVersions?: boolean;
 }) => {
   const intl = useIntl();
+  const selection = useMemo(
+    () =>
+      mode === MCPServerDetailViewMode.TRACES && tracedVersions && onToggleTracedVersion && onToggleAllTracedVersions
+        ? {
+            selectedKeys: tracedVersions,
+            onToggle: onToggleTracedVersion,
+            onToggleAll: onToggleAllTracedVersions,
+            selectAllLabel: intl.formatMessage({
+              defaultMessage: 'Select all versions',
+              description: 'Aria label for the select-all checkbox of the MCP server versions table in traces mode',
+            }),
+            getSelectLabel: (version: string) =>
+              intl.formatMessage(
+                {
+                  defaultMessage: 'Select version {version}',
+                  description: 'Aria label for the checkbox of a row of the MCP server versions table in traces mode',
+                },
+                { version },
+              ),
+          }
+        : undefined,
+    [mode, tracedVersions, onToggleTracedVersion, onToggleAllTracedVersions, intl],
+  );
   const renderVersion = useCallback(
     (version: MCPServerVersion) => (
       <MCPServerVersionSummary
@@ -129,6 +159,7 @@ export const MCPServerVersionList = ({
             }
           : undefined
       }
+      selection={selection}
     />
   );
 };

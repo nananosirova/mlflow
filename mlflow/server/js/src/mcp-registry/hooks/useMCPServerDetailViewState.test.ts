@@ -53,6 +53,36 @@ describe('useMCPServerDetailViewState', () => {
     expect(result.current.selectedVersion).not.toBe(result.current.viewState.comparedVersion);
   });
 
+  it('setTracesMode sets traces mode and keeps the selected version', () => {
+    const { result } = renderViewState([v1, v2, v3], '2');
+    act(() => result.current.setTracesMode());
+
+    expect(result.current.viewState.mode).toBe(MCPServerDetailViewMode.TRACES);
+    expect(result.current.selectedVersion).toBe('2');
+    expect(result.current.viewState.comparedVersion).toBeUndefined();
+  });
+
+  it('setTracesMode clears comparedVersion when coming from compare mode', () => {
+    const { result } = renderViewState([v1, v2], '1');
+    act(() => result.current.setCompareMode());
+    const baselineVersion = result.current.selectedVersion;
+    expect(result.current.viewState.comparedVersion).toBeDefined();
+
+    act(() => result.current.setTracesMode());
+    expect(result.current.viewState.mode).toBe(MCPServerDetailViewMode.TRACES);
+    expect(result.current.viewState.comparedVersion).toBeUndefined();
+    expect(result.current.selectedVersion).toBe(baselineVersion);
+  });
+
+  it('stays in traces mode when fewer than 2 versions remain', () => {
+    const { result, rerender } = renderViewState([v1, v2], '1');
+    act(() => result.current.setTracesMode());
+
+    rerender({ versions: [v1], initial: result.current.selectedVersion });
+    expect(result.current.viewState.mode).toBe(MCPServerDetailViewMode.TRACES);
+    expect(result.current.selectedVersion).toBe('1');
+  });
+
   it('switchSides swaps baseline and compared versions', () => {
     const { result } = renderViewState([v1, v2], '1');
     act(() => result.current.setCompareMode());

@@ -6,6 +6,7 @@ import { MCPServerDetailViewMode } from '../types';
 type ViewAction =
   | { type: 'setPreviewMode' }
   | { type: 'setCompareMode'; comparedVersion?: string }
+  | { type: 'setTracesMode' }
   | { type: 'setComparedVersion'; comparedVersion?: string }
   | { type: 'syncVersions'; versions: string[]; selectedVersion?: string };
 
@@ -19,6 +20,8 @@ const viewStateReducer = (state: MCPServerDetailViewState, action: ViewAction): 
         mode: MCPServerDetailViewMode.COMPARE,
         comparedVersion: action.comparedVersion,
       };
+    case 'setTracesMode':
+      return { ...state, mode: MCPServerDetailViewMode.TRACES, comparedVersion: undefined };
     case 'setComparedVersion':
       return { ...state, comparedVersion: action.comparedVersion };
     case 'syncVersions': {
@@ -60,6 +63,11 @@ export const useMCPServerDetailViewState = (
     dispatch({ type: 'setCompareMode', comparedVersion });
   }, [versions, selectedVersion, setSelectedVersion]);
 
+  // Leaves the selected version alone, so going back to Preview shows the version that was being previewed.
+  const setTracesMode = useCallback(() => {
+    dispatch({ type: 'setTracesMode' });
+  }, []);
+
   const setComparedVersion = useCallback((comparedVersion: string) => {
     dispatch({ type: 'setComparedVersion', comparedVersion });
   }, []);
@@ -87,6 +95,7 @@ export const useMCPServerDetailViewState = (
     viewState: { mode: state.mode, comparedVersion: state.comparedVersion },
     setPreviewMode,
     setCompareMode,
+    setTracesMode,
     setComparedVersion,
     switchSides,
   };
