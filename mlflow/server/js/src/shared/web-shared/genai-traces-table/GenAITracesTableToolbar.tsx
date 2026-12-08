@@ -71,8 +71,8 @@ interface GenAITracesTableToolbarProps {
   // Actions
   traceActions?: TraceActions;
 
-  // Stats
-  countInfo: CountInfo;
+  // Stats. When omitted, the count badge is not rendered.
+  countInfo?: CountInfo;
 
   // Table filter options
   tableFilterOptions: TableFilterOptions;
@@ -280,10 +280,10 @@ export const GenAITracesTableToolbar: React.FC<React.PropsWithChildren<GenAITrac
             }}
           >
             <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.sm }}>{cornerAddons}</div>
-            <SampledInfoBadge countInfo={countInfo} />
+            {countInfo && <SampledInfoBadge countInfo={countInfo} />}
           </div>
         ) : (
-          <SampledInfoBadge countInfo={countInfo} />
+          countInfo && <SampledInfoBadge countInfo={countInfo} />
         )}
       </div>
     );

@@ -5,6 +5,7 @@ import {
   Empty,
   ParagraphSkeleton,
   DangerIcon,
+  SearchIcon,
   Spacer,
   Drawer,
   DesignSystemEventProviderAnalyticsEventTypes,
@@ -30,6 +31,7 @@ import {
   MetricViewType,
   AggregationType,
   TraceMetricKey,
+  type ModelTraceSearchLocation,
 } from '@databricks/web-shared/model-trace-explorer';
 import { useTraceMetricsQuery } from '../../../../pages/experiment-overview/hooks/useTraceMetricsQuery';
 import {
@@ -147,10 +149,16 @@ const LazyExperimentCustomViewProvider = React.lazy(() =>
 
 const firedCountTelemetryForExperiments = new Set<string>();
 
+// Stable references for the workspace-wide mode, which searches without naming experiments.
+const NO_EXPERIMENT_IDS: string[] = [];
+const NO_TRACE_LOCATIONS: ModelTraceSearchLocation[] = [];
+const WORKSPACE_PERSISTENCE_KEY = 'workspace';
+
 const TracesV3LogsImpl = React.memo(
   // eslint-disable-next-line react-component-name/react-component-name -- TODO(FEINF-4716)
   ({
-    experimentIds,
+    experimentIds: experimentIdsProp,
+    workspaceWide = false,
     endpointName = '',
     timeRange,
     isLoadingExperiment,
@@ -160,7 +168,7 @@ const TracesV3LogsImpl = React.memo(
     columnStorageKeyPrefix,
     pageSource = 'experiment-traces',
     additionalFilters,
-    disableActions = false,
+    disableActions: disableActionsProp = false,
     customDefaultSelectedColumns,
     toolbarAddons,
     toolbarCornerAddons,
@@ -169,8 +177,17 @@ const TracesV3LogsImpl = React.memo(
   }: {
     /**
      * Array of experiment IDs to search traces for.
+     * Required unless `workspaceWide` is set; ignored when it is.
      */
-    experimentIds: string[];
+    experimentIds?: string[];
+    /**
+     * Searches every experiment in the active workspace instead of the given `experimentIds`.
+     * Meant to be combined with `additionalFilters` on pages that have no experiment context.
+     * Everything that needs an experiment is turned off in this mode: trace actions, the trace
+     * count badge, server-side assessment counts, the initial time filter probe and the
+     * experiment quickstart empty state.
+     */
+    workspaceWide?: boolean;
     endpointName?: string;
     timeRange?: { startTime: string | undefined; endTime: string | undefined };
     isLoadingExperiment?: boolean;
@@ -206,16 +223,21 @@ const TracesV3LogsImpl = React.memo(
     drawerWidth?: string | number;
   }) => {
     const existingCustomViewDefinition = useOptionalCustomViewDefinition();
+    const experimentIds = workspaceWide ? NO_EXPERIMENT_IDS : (experimentIdsProp ?? NO_EXPERIMENT_IDS);
+    // Trace actions (issue detection, export to a dataset) work on a single experiment.
+    const disableActions = disableActionsProp || workspaceWide;
     // When viewing a single experiment, pass its ID to enable experiment-specific
     // features (run name links, logged model links, session links, filter dropdowns).
     // When viewing multiple experiments, pass undefined to disable those features.
     const singleExperimentId = experimentIds.length === 1 ? experimentIds[0] : undefined;
     // Use a deterministic key for filter/column persistence so state doesn't
     // shift when the array order changes (e.g. "all endpoints" in the gateway).
-    const persistenceKey = useMemo(
-      () => (experimentIds.length > 1 ? [...experimentIds].sort().join(',') : (experimentIds[0] ?? '')),
-      [experimentIds],
-    );
+    const persistenceKey = useMemo(() => {
+      if (workspaceWide) {
+        return WORKSPACE_PERSISTENCE_KEY;
+      }
+      return experimentIds.length > 1 ? [...experimentIds].sort().join(',') : (experimentIds[0] ?? '');
+    }, [experimentIds, workspaceWide]);
     const makeHtmlFromMarkdown = useMarkdownConverter();
     const intl = useIntl();
     const enableTraceInsights = false;
@@ -231,13 +253,19 @@ const TracesV3LogsImpl = React.memo(
     const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
     useRegisterSelectedIds('selectedTraceIds', rowSelection);
 
+    // Left undefined in the workspace-wide mode so the request body omits `locations`: the backend
+    // reads a missing field as "every experiment in the workspace" and an empty list as "nothing".
     const traceSearchLocations = useMemo(
       () => {
+        if (workspaceWide) {
+          return undefined;
+        }
         return experimentIds.map((id) => createTraceLocationForExperiment(id));
       },
       // prettier-ignore
       [
         experimentIds,
+        workspaceWide,
       ],
     );
 
@@ -265,6 +293,10 @@ const TracesV3LogsImpl = React.memo(
       filterByLoggedModelId: loggedModelId,
       disabled: isQueryDisabled,
       scorerDescriptionsByName,
+      // Without experiments to bound it, the metadata query has to carry the fixed filters too.
+      // Otherwise it would scan unrelated traces across the workspace to derive columns and
+      // decide whether the table is empty.
+      networkFilters: workspaceWide ? additionalFilters : undefined,
     });
 
     // Setup table states
@@ -423,11 +455,13 @@ const TracesV3LogsImpl = React.memo(
     );
 
     // Set the initial time filter when there are no traces
+    // The probe ignores `additionalFilters`, so in the workspace-wide mode it would move the time
+    // range to cover unrelated traces.
     const { isInitialTimeFilterLoading } = useSetInitialTimeFilter({
-      locations: traceSearchLocations,
+      locations: traceSearchLocations ?? NO_TRACE_LOCATIONS,
       isTracesEmpty: isEmpty,
       isTraceMetadataLoading: isMetadataLoading,
-      disabled: isQueryDisabled || usesV4APIs,
+      disabled: isQueryDisabled || usesV4APIs || workspaceWide,
     });
 
     // Get traces data
@@ -483,9 +517,13 @@ const TracesV3LogsImpl = React.memo(
         onSuccess: () => invalidateMlflowSearchTracesCache({ queryClient }),
       });
 
-    const deleteTracesAction = useGetDeleteTracesAction({ traceSearchLocations });
+    const deleteTracesAction = useGetDeleteTracesAction({
+      traceSearchLocations: traceSearchLocations ?? NO_TRACE_LOCATIONS,
+    });
 
-    const renderCustomExportTracesToDatasetsModal = ExportTracesToDatasetModal;
+    // The export modal stays mounted and lists the datasets of an experiment as soon as it does.
+    // Without an experiment that request is meaningless, so the modal is left out.
+    const renderCustomExportTracesToDatasetsModal = workspaceWide ? undefined : ExportTracesToDatasetModal;
     const renderCustomAddToReviewQueueDropdown = AddToReviewQueueDropdown;
 
     const runJudgeConfiguration = useRunScorerInTracesViewConfiguration();
@@ -540,7 +578,8 @@ const TracesV3LogsImpl = React.memo(
         ),
       traceInfosLoading,
       metadataTotalCount: totalCount,
-      disabled: isQueryDisabled,
+      // The trace metrics endpoint requires experiment IDs.
+      disabled: isQueryDisabled || workspaceWide,
       countSessions: forceGroupBySession,
     });
 
@@ -578,11 +617,14 @@ const TracesV3LogsImpl = React.memo(
       }
     }, [allTimeTraceCountLoading, allTimeTotalCount, singleExperimentId, logTelemetryEvent]);
 
+    // Must be disabled explicitly in the workspace-wide mode: left enabled without experiments it
+    // reports an empty result, which the table would render as zero counts instead of falling
+    // back to client-side aggregation.
     const assessmentCountMetrics = useAssessmentCountMetrics({
       experimentIds,
       timeRange,
       loggedModelId,
-      disabled: isQueryDisabled,
+      disabled: isQueryDisabled || workspaceWide,
     });
 
     // Loading state:
@@ -603,12 +645,48 @@ const TracesV3LogsImpl = React.memo(
       if (!enableTraceInsights && isTableEmpty) {
         return (
           <div css={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
-            <TracesV3EmptyState
-              experimentIds={experimentIds}
-              loggedModelId={loggedModelId}
-              traceSearchLocations={traceSearchLocations}
-              isCallDisabled={isQueryDisabled}
-            />
+            {traceSearchLocations ? (
+              <TracesV3EmptyState
+                experimentIds={experimentIds}
+                loggedModelId={loggedModelId}
+                traceSearchLocations={traceSearchLocations}
+                isCallDisabled={isQueryDisabled}
+              />
+            ) : (
+              <div
+                css={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  height: '100%',
+                  minHeight: 400,
+                  width: '100%',
+                  '& > div': {
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  },
+                }}
+              >
+                <Empty
+                  image={<SearchIcon />}
+                  title={
+                    <FormattedMessage
+                      defaultMessage="No traces found"
+                      description="Traces table > title of the empty state shown when searching the whole workspace"
+                    />
+                  }
+                  description={
+                    <FormattedMessage
+                      defaultMessage="No traces match the current filters in the selected time range."
+                      description="Traces table > description of the empty state shown when searching the whole workspace"
+                    />
+                  }
+                />
+              </div>
+            )}
             {/* still render the table body container so the trace drawer can open even when
              table is empty (e.g., when navigating directly to a trace via URL parameter) */}
             <div css={{ display: 'none' }}>
@@ -767,7 +845,9 @@ const TracesV3LogsImpl = React.memo(
               assessmentInfos={assessmentInfos}
               traceInfos={traceInfos}
               tableFilterOptions={tableFilterOptions}
-              countInfo={countInfo}
+              // Without the metrics endpoint the total falls back to the loaded page, so the badge
+              // would read "100 of 100" while more pages exist.
+              countInfo={workspaceWide ? undefined : countInfo}
               traceActions={traceActions}
               tableSort={toolbarTableSort}
               setTableSort={toolbarSetTableSort}

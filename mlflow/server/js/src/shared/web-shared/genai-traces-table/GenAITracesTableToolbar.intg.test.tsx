@@ -285,6 +285,15 @@ describe('GenAITracesTableToolbar - integration test', () => {
     expect(screen.getByText('100 of 100+')).toBeInTheDocument();
   });
 
+  it('renders no count badge when count information is omitted', async () => {
+    const traceInfos = [createTestTraceInfoV3('trace-1', 'request-1', 'Hello world', [], testExperimentId)];
+
+    renderTestComponent(traceInfos, { countInfo: undefined });
+
+    expect(screen.getByRole('textbox')).toBeInTheDocument();
+    expect(screen.queryByText(/ of /)).not.toBeInTheDocument();
+  });
+
   it('handles undefined optional props gracefully', async () => {
     const traceInfos = [createTestTraceInfoV3('trace-1', 'request-1', 'Hello world', [], testExperimentId)];
 

@@ -20,6 +20,8 @@ import {
 import {
   EXECUTION_DURATION_COLUMN_ID,
   LINKED_PROMPTS_COLUMN_ID,
+  MCP_SERVER_COLUMN_ID,
+  MCP_SERVER_VERSION_COLUMN_ID,
   SESSION_COLUMN_ID,
   LOGGED_MODEL_COLUMN_ID,
   SPAN_NAME_COLUMN_ID,
@@ -341,6 +343,33 @@ describe('useSearchMlflowTraces', () => {
       request: '{"input": "value"}',
       response: '{"output": "value"}',
     });
+  });
+
+  test('omits locations from the request body when searching the whole workspace', async () => {
+    jest.mocked(fetchAPI).mockResolvedValueOnce({ traces: [{ trace_id: 'trace_1' }], next_page_token: undefined });
+
+    const { result } = renderHook(
+      () =>
+        useSearchMlflowTraces({
+          locations: undefined,
+          filters: [
+            { column: MCP_SERVER_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'com.example/weather' },
+            { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: '1.0.0' },
+          ],
+        }),
+      { wrapper: createWrapper() },
+    );
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(fetchAPI).toHaveBeenCalledTimes(1);
+    const [url, { body }] = jest.mocked(fetchAPI).mock.calls[0] as [string, { body: unknown }];
+    expect(url).toEqual('/ajax-api/3.0/mlflow/traces/search');
+    // The backend reads a missing `locations` as "the whole workspace" and `[]` as "nothing".
+    const serializedBody = JSON.parse(JSON.stringify(body));
+    expect(serializedBody).not.toHaveProperty('locations');
+    expect(serializedBody.filter).toEqual("mcp_server = 'com.example/weather' AND mcp_server.version = '1.0.0'");
+    expect(result.current.data).toEqual([{ trace_id: 'trace_1' }]);
   });
 
   test('uses filters to fetch traces', async () => {
@@ -2173,6 +2202,67 @@ describe('createMlflowSearchFilter', () => {
 
     const filterString = createMlflowSearchFilter(undefined, undefined, networkFilters);
     expect(filterString).toBe("prompt = 'my-prompt/1' AND attributes.status = 'OK'");
+  });
+
+  test('creates correct filter string for an MCP server', () => {
+    const networkFilters = [
+      { column: MCP_SERVER_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'com.example/weather' },
+    ];
+
+    expect(createMlflowSearchFilter(undefined, undefined, networkFilters)).toBe("mcp_server = 'com.example/weather'");
+  });
+
+  test('creates correct filter string for an MCP server version', () => {
+    const networkFilters = [
+      { column: MCP_SERVER_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'com.example/weather' },
+      { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: '1.0.0' },
+    ];
+
+    expect(createMlflowSearchFilter(undefined, undefined, networkFilters)).toBe(
+      "mcp_server = 'com.example/weather' AND mcp_server.version = '1.0.0'",
+    );
+  });
+
+  test('sends several MCP server versions as one IN list', () => {
+    const networkFilters = [
+      { column: MCP_SERVER_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'com.example/weather' },
+      { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: '2.0.0' },
+      { column: STATE_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'OK' },
+      { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: '1.0.0' },
+    ];
+
+    expect(createMlflowSearchFilter(undefined, undefined, networkFilters)).toBe(
+      "mcp_server = 'com.example/weather' AND mcp_server.version IN ('2.0.0', '1.0.0') AND attributes.status = 'OK'",
+    );
+  });
+
+  test('wraps MCP server filter values containing a single quote in double quotes', () => {
+    const networkFilters = [
+      { column: MCP_SERVER_COLUMN_ID, operator: FilterOperator.EQUALS, value: "com.example/o'clock" },
+      { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: "it's" },
+      { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'say "hi"' },
+      { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: '1.0.0' },
+    ];
+
+    expect(createMlflowSearchFilter(undefined, undefined, networkFilters)).toBe(
+      `mcp_server = "com.example/o'clock" AND mcp_server.version IN ("it's", 'say "hi"', '1.0.0')`,
+    );
+    expect(createMlflowSearchFilter(undefined, undefined, networkFilters.slice(0, 2))).toBe(
+      `mcp_server = "com.example/o'clock" AND mcp_server.version = "it's"`,
+    );
+  });
+
+  test('combines the MCP server filters with a time range and other filters', () => {
+    const networkFilters = [
+      { column: MCP_SERVER_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'com.example/weather' },
+      { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: '1.0.0' },
+      { column: STATE_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'OK' },
+    ];
+
+    const filterString = createMlflowSearchFilter(undefined, { startTime: '100', endTime: '200' }, networkFilters);
+    expect(filterString).toBe(
+      "attributes.timestamp_ms > 100 AND attributes.timestamp_ms < 200 AND mcp_server = 'com.example/weather' AND mcp_server.version = '1.0.0' AND attributes.status = 'OK'",
+    );
   });
 
   test('creates correct filter string for assessment IS NULL', () => {

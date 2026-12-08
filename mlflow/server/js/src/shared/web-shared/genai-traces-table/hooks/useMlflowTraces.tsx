@@ -32,6 +32,8 @@ import {
   INPUTS_COLUMN_ID,
   RESPONSE_COLUMN_ID,
   ISSUE_ID_COLUMN_ID,
+  MCP_SERVER_COLUMN_ID,
+  MCP_SERVER_VERSION_COLUMN_ID,
   GIT_BRANCH_COLUMN_ID,
   GIT_COMMIT_COLUMN_ID,
 } from './useTableColumns';
@@ -230,7 +232,8 @@ export const useMlflowTracesTableMetadata = ({
   showConsolidatedResultColumn = false,
   scorerDescriptionsByName,
 }: {
-  locations: ModelTraceSearchLocation[];
+  /** When omitted, the search covers every experiment in the active workspace. */
+  locations?: ModelTraceSearchLocation[];
   runUuid?: string;
   timeRange?: { startTime?: string; endTime?: string };
   otherRunUuid?: string;
@@ -462,7 +465,8 @@ export const useSearchMlflowTraces = ({
   enablePagination = true,
   refetchInterval,
 }: {
-  locations: ModelTraceSearchLocation[];
+  /** When omitted, the search covers every experiment in the active workspace. */
+  locations?: ModelTraceSearchLocation[];
   runUuid?: string | null;
   timeRange?: { startTime?: string; endTime?: string };
   searchQuery?: string;
@@ -946,6 +950,16 @@ const serializeAssessmentFilterValue = (operator: TableFilter['operator'], value
   return `'${value}'`;
 };
 
+/**
+ * Quotes the value of an MCP server filter. The backend reads these values as they are between the quotes and
+ * has no escape sequence for them, so a value containing a single quote is wrapped in double quotes instead.
+ * A value containing both kinds of quotes cannot be expressed.
+ */
+const quoteMcpServerFilterValue = (value: TableFilter['value']) => {
+  const text = String(value);
+  return text.includes("'") && !text.includes('"') ? `"${text}"` : `'${text}'`;
+};
+
 export const createMlflowSearchFilter = (
   runUuid: string | null | undefined,
   timeRange?: { startTime?: string; endTime?: string } | null,
@@ -1099,6 +1113,24 @@ export const createMlflowSearchFilter = (
         case ISSUE_ID_COLUMN_ID:
           filter.push(`${ISSUE_ID_COLUMN_ID} ${networkFilter.operator} '${networkFilter.value}'`);
           break;
+        // Only available in OSS. The backend accepts '=' for both MCP server filters and 'IN' for the version.
+        case MCP_SERVER_COLUMN_ID:
+          filter.push(`${MCP_SERVER_COLUMN_ID} = ${quoteMcpServerFilterValue(networkFilter.value)}`);
+          break;
+        case MCP_SERVER_VERSION_COLUMN_ID: {
+          // A link to an MCP server has a single version, so several version filters can only mean "any of
+          // these". They are sent as one list, in the place of the first of them.
+          const versionFilters = networkFilters.filter(({ column }) => column === MCP_SERVER_VERSION_COLUMN_ID);
+          if (versionFilters[0] === networkFilter) {
+            const versions = versionFilters.map(({ value }) => quoteMcpServerFilterValue(value));
+            filter.push(
+              versions.length === 1
+                ? `${MCP_SERVER_VERSION_COLUMN_ID} = ${versions[0]}`
+                : `${MCP_SERVER_VERSION_COLUMN_ID} IN (${versions.join(', ')})`,
+            );
+          }
+          break;
+        }
         default:
           if (networkFilter.column.startsWith(CUSTOM_METADATA_COLUMN_ID)) {
             const columnKey = `request_metadata.${getCustomMetadataKeyFromColumnId(networkFilter.column)}`;

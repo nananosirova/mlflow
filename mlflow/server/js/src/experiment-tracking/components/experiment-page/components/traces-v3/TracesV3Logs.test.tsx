@@ -28,6 +28,8 @@ import { useSetInitialTimeFilter } from './hooks/useSetInitialTimeFilter';
 import { useDeleteTracesMutation } from '../../../evaluations/hooks/useDeleteTraces';
 import { useEditExperimentTraceTags } from '../../../traces/hooks/useEditExperimentTraceTags';
 import { TracesV3EmptyState } from './TracesV3EmptyState';
+import { IssueDetectionModal } from './IssueDetectionModal';
+import { ExportTracesToDatasetModal } from '../../../../pages/experiment-evaluation-datasets/components/ExportTracesToDatasetModal';
 import { useAssessmentCountMetrics } from './hooks/useAssessmentCountMetrics';
 import { useMarkdownConverter } from '@mlflow/mlflow/src/common/utils/MarkdownUtils';
 import { GenericNetworkRequestError } from '@mlflow/mlflow/src/shared/web-shared/errors/PredefinedErrors';
@@ -121,6 +123,10 @@ beforeEach(() => {
 
 jest.mock('../../../../pages/experiment-evaluation-datasets/components/ExportTracesToDatasetModal', () => ({
   ExportTracesToDatasetModal: jest.fn(() => null),
+}));
+
+jest.mock('./IssueDetectionModal', () => ({
+  IssueDetectionModal: jest.fn(() => null),
 }));
 
 const renderComponent = (props = {}, initialEntries?: string[], withCustomViewProvider = false) => {
@@ -514,6 +520,152 @@ describe('TracesV3Logs', () => {
           }),
         );
       });
+    });
+  });
+
+  describe('Workspace-wide mode', () => {
+    const additionalFilters = [
+      { column: 'mcp_server', operator: FilterOperator.EQUALS, value: 'com.example/weather' },
+      { column: 'mcp_server.version', operator: FilterOperator.EQUALS, value: '1.0.0' },
+    ];
+
+    const mockQueries = ({ isEmpty }: { isEmpty: boolean }) => {
+      // Count queries only run with infinite pagination, which is what OSS uses.
+      jest.mocked(shouldUseInfinitePaginatedTraces).mockReturnValue(true);
+      jest.mocked(useMlflowTracesTableMetadata).mockReturnValue({
+        assessmentInfos: [],
+        allColumns: [],
+        totalCount: 0,
+        isLoading: false,
+        error: null,
+        isEmpty,
+        tableFilterOptions: { source: [] },
+        evaluatedTraces: [],
+        otherEvaluatedTraces: [],
+      });
+      jest.mocked(useSetInitialTimeFilter).mockReturnValue({ isInitialTimeFilterLoading: false });
+      jest.mocked(useSearchMlflowTraces).mockReturnValue({
+        data: [],
+        isLoading: false,
+        isFetching: false,
+        error: null,
+      } as any);
+    };
+
+    const lastCallArg = <T extends (...args: any[]) => any>(hook: T): Parameters<T>[0] => {
+      const calls = jest.mocked(hook).mock.calls;
+      return calls[calls.length - 1][0];
+    };
+
+    it('searches without locations and turns off the experiment-keyed queries', async () => {
+      mockQueries({ isEmpty: false });
+
+      renderComponent({ workspaceWide: true, experimentIds: undefined, additionalFilters });
+      await waitForRoutesToBeRendered();
+
+      // `locations` has to be undefined (not []) so the request body omits the field.
+      const searchArgs = lastCallArg(useSearchMlflowTraces);
+      expect(searchArgs).toHaveProperty('locations', undefined);
+      expect(searchArgs.filters).toEqual(additionalFilters);
+
+      const metadataArgs = lastCallArg(useMlflowTracesTableMetadata);
+      expect(metadataArgs).toHaveProperty('locations', undefined);
+      expect(metadataArgs.networkFilters).toEqual(additionalFilters);
+
+      expect(lastCallArg(useSetInitialTimeFilter)).toEqual(expect.objectContaining({ locations: [], disabled: true }));
+      expect(lastCallArg(useAssessmentCountMetrics)).toEqual(
+        expect.objectContaining({ experimentIds: [], disabled: true }),
+      );
+      // Trace count badge and all-time count both go through the trace metrics endpoint.
+      expect(useTraceMetricsQuery).toHaveBeenCalled();
+      jest.mocked(useTraceMetricsQuery).mock.calls.forEach(([args]) => expect(args.enabled).toBe(false));
+      expect(screen.queryByText(/^\d+ of \d+$/)).not.toBeInTheDocument();
+    });
+
+    it('ignores experiment IDs passed along with the workspace-wide mode', async () => {
+      mockQueries({ isEmpty: false });
+
+      renderComponent({ workspaceWide: true, additionalFilters });
+      await waitForRoutesToBeRendered();
+
+      expect(lastCallArg(useSearchMlflowTraces)).toHaveProperty('locations', undefined);
+      expect(lastCallArg(useMlflowTracesTableMetadata)).toHaveProperty('locations', undefined);
+      expect(lastCallArg(useAssessmentCountMetrics)).toEqual(
+        expect.objectContaining({ experimentIds: [], disabled: true }),
+      );
+    });
+
+    it('keeps locations, count queries and the count badge for experiment views', async () => {
+      mockQueries({ isEmpty: false });
+
+      renderComponent({ additionalFilters });
+      await waitForRoutesToBeRendered();
+
+      const locations = [{ type: 'MLFLOW_EXPERIMENT', mlflow_experiment: { experiment_id: 'test-experiment' } }];
+      expect(lastCallArg(useSearchMlflowTraces).locations).toEqual(locations);
+      expect(lastCallArg(useMlflowTracesTableMetadata).locations).toEqual(locations);
+      expect(lastCallArg(useMlflowTracesTableMetadata).networkFilters).toBeUndefined();
+      expect(lastCallArg(useSetInitialTimeFilter)).toEqual(expect.objectContaining({ locations, disabled: false }));
+      expect(lastCallArg(useAssessmentCountMetrics)).toEqual(
+        expect.objectContaining({ experimentIds: ['test-experiment'], disabled: false }),
+      );
+      expect(useTraceMetricsQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ experimentIds: ['test-experiment'], enabled: true }),
+      );
+      expect(screen.getByText(/^\d+ of \d+$/)).toBeInTheDocument();
+    });
+
+    it('searches nothing when neither experiments nor the workspace-wide mode are given', async () => {
+      mockQueries({ isEmpty: false });
+
+      renderComponent({ experimentIds: undefined });
+      await waitForRoutesToBeRendered();
+
+      expect(lastCallArg(useSearchMlflowTraces).locations).toEqual([]);
+      expect(lastCallArg(useMlflowTracesTableMetadata).locations).toEqual([]);
+    });
+
+    it('shows a generic empty state instead of the experiment quickstart', async () => {
+      mockQueries({ isEmpty: true });
+
+      renderComponent({ workspaceWide: true, experimentIds: undefined, additionalFilters });
+      await waitForRoutesToBeRendered();
+
+      expect(screen.getByText('No traces found')).toBeInTheDocument();
+      expect(screen.getByText('No traces match the current filters in the selected time range.')).toBeInTheDocument();
+      expect(TracesV3EmptyState).not.toHaveBeenCalled();
+    });
+
+    it('keeps the experiment quickstart empty state for experiment views', async () => {
+      mockQueries({ isEmpty: true });
+
+      renderComponent();
+      await waitForRoutesToBeRendered();
+
+      expect(TracesV3EmptyState).toHaveBeenCalled();
+      expect(screen.queryByText('No traces found')).not.toBeInTheDocument();
+    });
+
+    it('leaves out the experiment-bound export modal and issue detection', async () => {
+      mockQueries({ isEmpty: false });
+
+      renderComponent({ workspaceWide: true, experimentIds: undefined, additionalFilters }, ['/?detectIssues=true']);
+      await waitForRoutesToBeRendered();
+
+      // The export modal lists an experiment's datasets as soon as it mounts.
+      expect(ExportTracesToDatasetModal).not.toHaveBeenCalled();
+      // Actions are disabled even though the caller did not pass `disableActions`.
+      expect(IssueDetectionModal).not.toHaveBeenCalled();
+    });
+
+    it('keeps the export modal and issue detection for experiment views', async () => {
+      mockQueries({ isEmpty: false });
+
+      renderComponent({}, ['/?detectIssues=true']);
+      await waitForRoutesToBeRendered();
+
+      expect(ExportTracesToDatasetModal).toHaveBeenCalled();
+      await waitFor(() => expect(IssueDetectionModal).toHaveBeenCalled());
     });
   });
 

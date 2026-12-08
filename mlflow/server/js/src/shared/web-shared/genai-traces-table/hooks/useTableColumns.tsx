@@ -40,6 +40,8 @@ export const SIMULATION_PERSONA_COLUMN_ID = 'simulation_persona';
 export const LINKED_PROMPTS_COLUMN_ID = 'prompt';
 export const ISSUE_ID_COLUMN_ID = 'issue.id';
 export const ISSUES_COLUMN_ID = 'issues';
+export const MCP_SERVER_COLUMN_ID = 'mcp_server';
+export const MCP_SERVER_VERSION_COLUMN_ID = 'mcp_server.version';
 export const GIT_BRANCH_COLUMN_ID = 'git_branch';
 export const GIT_COMMIT_COLUMN_ID = 'git_commit';
 
