@@ -102,57 +102,56 @@ describe('MCPServerVersionList', () => {
       const handlers = {
         onSelectVersion: jest.fn(),
         onToggleTracedVersion: jest.fn(),
-        onToggleAllTracedVersions: jest.fn(),
+        onShowAllTracesChange: jest.fn(),
       };
       renderVersionList({
         versions,
         mode: MCPServerDetailViewMode.TRACES,
         selectedVersion: '2.0.0',
         tracedVersions,
+        showAllTraces: tracedVersions.length === 0,
         ...handlers,
         ...props,
       });
       return handlers;
     };
 
-    const selectAll = () => screen.getByRole('checkbox', { name: 'Select all versions' });
+    const allTraces = () => screen.getByRole('button', { name: 'All traces' });
     const versionCheckbox = (version: string) => screen.getByRole('checkbox', { name: `Select version ${version}` });
 
     it.each([MCPServerDetailViewMode.PREVIEW, MCPServerDetailViewMode.COMPARE])(
-      'renders no checkboxes in %s mode',
+      'renders no checkboxes and no All traces button in %s mode',
       (mode) => {
         renderTracesList(['1.0.0'], { mode });
         expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+        expect(screen.queryByRole('button', { name: 'All traces' })).not.toBeInTheDocument();
       },
     );
 
-    it('renders a checkbox per version and a header checkbox, all unticked by default', () => {
+    it('renders an unticked checkbox per version and a pressed All traces button by default', () => {
       renderTracesList([]);
 
-      expect(screen.getAllByRole('checkbox')).toHaveLength(4);
-      expect(selectAll()).not.toBeChecked();
-      expect(selectAll()).not.toBePartiallyChecked();
+      expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'true');
       versions.forEach(({ version }) => expect(versionCheckbox(version)).not.toBeChecked());
       // The version picked for Preview is not shown as selected here.
       expect(screen.queryByRole('row', { selected: true })).not.toBeInTheDocument();
     });
 
-    it('shows a dash in the header when only some versions are ticked', () => {
+    it('unpresses All traces when versions are ticked', () => {
       renderTracesList(['1.0.0', '3.0.0']);
 
-      expect(selectAll()).toBePartiallyChecked();
-      expect(selectAll()).not.toBeChecked();
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'false');
       expect(versionCheckbox('1.0.0')).toBeChecked();
       expect(versionCheckbox('2.0.0')).not.toBeChecked();
       expect(versionCheckbox('3.0.0')).toBeChecked();
       expect(screen.getAllByRole('row', { selected: true })).toHaveLength(2);
     });
 
-    it('ticks the header when every version is ticked', () => {
+    it('keeps All traces unpressed when every version is ticked', () => {
       renderTracesList(['3.0.0', '2.0.0', '1.0.0']);
 
-      expect(selectAll()).toBeChecked();
-      expect(selectAll()).not.toBePartiallyChecked();
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'false');
     });
 
     it('toggles a version once when its checkbox is clicked', async () => {
@@ -175,18 +174,35 @@ describe('MCPServerVersionList', () => {
       expect(onSelectVersion).not.toHaveBeenCalled();
     });
 
-    it('calls onToggleAllTracedVersions from the header checkbox', async () => {
-      const { onToggleAllTracedVersions, onToggleTracedVersion } = renderTracesList(['1.0.0']);
+    it('turns all traces on from the unpressed All traces button', async () => {
+      const { onShowAllTracesChange, onToggleTracedVersion } = renderTracesList(['1.0.0']);
 
-      await userEvent.click(selectAll());
+      await userEvent.click(allTraces());
 
-      expect(onToggleAllTracedVersions).toHaveBeenCalledTimes(1);
+      expect(onShowAllTracesChange).toHaveBeenCalledTimes(1);
+      expect(onShowAllTracesChange).toHaveBeenCalledWith(true);
       expect(onToggleTracedVersion).not.toHaveBeenCalled();
     });
 
-    it('disables the header checkbox when there is nothing to tick', () => {
+    it('turns all traces off from the pressed All traces button', async () => {
+      const { onShowAllTracesChange } = renderTracesList([]);
+
+      await userEvent.click(allTraces());
+
+      expect(onShowAllTracesChange).toHaveBeenCalledTimes(1);
+      expect(onShowAllTracesChange).toHaveBeenCalledWith(false);
+    });
+
+    it('shows All traces unpressed with nothing ticked when it was turned off', () => {
+      renderTracesList([], { showAllTraces: false });
+
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.queryAllByRole('checkbox', { checked: true })).toHaveLength(0);
+    });
+
+    it('shows All traces pressed for a server without versions', () => {
       renderTracesList([], { versions: [] });
-      expect(selectAll()).toBeDisabled();
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'true');
     });
   });
 });

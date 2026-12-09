@@ -13,8 +13,9 @@ const renderTracedVersions = (serverName = 'com.example/weather', listed: MCPSer
   });
 
 describe('useMCPServerTracedVersions', () => {
-  it('starts with nothing ticked', () => {
+  it('starts with all traces on and nothing ticked', () => {
     const { result } = renderTracedVersions();
+    expect(result.current.showAllTraces).toBe(true);
     expect(result.current.tracedVersions).toEqual([]);
   });
 
@@ -29,19 +30,35 @@ describe('useMCPServerTracedVersions', () => {
     expect(result.current.tracedVersions).toEqual(['3']);
   });
 
-  it('ticks every listed version from none or some, and clears from all', () => {
+  it('turns all traces off when a version is ticked, and leaves it off when the last one is unticked', () => {
     const { result } = renderTracedVersions();
 
-    act(() => result.current.toggleAllTracedVersions());
-    expect(result.current.tracedVersions).toEqual(['3', '2', '1']);
+    act(() => result.current.toggleTracedVersion('2'));
+    expect(result.current.showAllTraces).toBe(false);
+    expect(result.current.tracedVersions).toEqual(['2']);
 
     act(() => result.current.toggleTracedVersion('2'));
-    expect(result.current.tracedVersions).toEqual(['3', '1']);
+    expect(result.current.showAllTraces).toBe(false);
+    expect(result.current.tracedVersions).toEqual([]);
+  });
 
-    act(() => result.current.toggleAllTracedVersions());
-    expect(result.current.tracedVersions).toEqual(['3', '2', '1']);
+  it('unticks every version when all traces is turned on', () => {
+    const { result } = renderTracedVersions();
+    act(() => result.current.toggleTracedVersion('1'));
+    act(() => result.current.toggleTracedVersion('3'));
 
-    act(() => result.current.toggleAllTracedVersions());
+    act(() => result.current.setShowAllTraces(true));
+
+    expect(result.current.showAllTraces).toBe(true);
+    expect(result.current.tracedVersions).toEqual([]);
+  });
+
+  it('shows nothing when all traces is turned off', () => {
+    const { result } = renderTracedVersions();
+
+    act(() => result.current.setShowAllTraces(false));
+
+    expect(result.current.showAllTraces).toBe(false);
     expect(result.current.tracedVersions).toEqual([]);
   });
 
@@ -55,14 +72,16 @@ describe('useMCPServerTracedVersions', () => {
     expect(result.current.tracedVersions).toBe(ticked);
   });
 
-  it('resets the ticks when the server changes, in the same render', () => {
+  it('goes back to all traces when the server changes, in the same render', () => {
     const { result, rerender } = renderTracedVersions();
-    act(() => result.current.toggleAllTracedVersions());
+    ['3', '2', '1'].forEach((version) => act(() => result.current.toggleTracedVersion(version)));
     expect(result.current.tracedVersions).toEqual(['3', '2', '1']);
+    expect(result.current.showAllTraces).toBe(false);
 
     // The other server lists versions with the same names; none of them may stay ticked.
     rerender({ name: 'com.example/calendar', listedVersions: versions });
     expect(result.current.tracedVersions).toEqual([]);
+    expect(result.current.showAllTraces).toBe(true);
 
     act(() => result.current.toggleTracedVersion('2'));
     expect(result.current.tracedVersions).toEqual(['2']);
@@ -70,6 +89,16 @@ describe('useMCPServerTracedVersions', () => {
     // Going back does not bring the old ticks back either.
     rerender({ name: 'com.example/weather', listedVersions: versions });
     expect(result.current.tracedVersions).toEqual([]);
+    expect(result.current.showAllTraces).toBe(true);
+  });
+
+  it('goes back to all traces when the server changes while all traces is off', () => {
+    const { result, rerender } = renderTracedVersions();
+    act(() => result.current.setShowAllTraces(false));
+
+    rerender({ name: 'com.example/calendar', listedVersions: versions });
+
+    expect(result.current.showAllTraces).toBe(true);
   });
 
   it('drops a ticked version that is no longer listed', () => {
@@ -85,7 +114,7 @@ describe('useMCPServerTracedVersions', () => {
   it('has nothing to tick while the versions are loading', () => {
     const { result } = renderHook(() => useMCPServerTracedVersions('com.example/weather', undefined));
 
-    act(() => result.current.toggleAllTracedVersions());
+    act(() => result.current.toggleTracedVersion('1'));
 
     expect(result.current.tracedVersions).toEqual([]);
   });

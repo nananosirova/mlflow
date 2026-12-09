@@ -610,7 +610,7 @@ describe('MCPServerDetailPage', () => {
 
     expect(await screen.findByTestId('traces-v3-logs')).toBeInTheDocument();
     expectTracesFilteredByVersions();
-    expect(screen.getByRole('checkbox', { name: 'Select all versions' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'All traces' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   describe('Traces mode', () => {
@@ -627,7 +627,7 @@ describe('MCPServerDetailPage', () => {
     });
     const version3 = createMockMCPServerVersion({ name: 'dev.mainline/mcp', version: '3', status: MCPStatus.DRAFT });
 
-    const selectAll = () => screen.getByRole('checkbox', { name: 'Select all versions' });
+    const allTraces = () => screen.getByRole('button', { name: 'All traces' });
     const versionCheckbox = (version: string) => screen.getByRole('checkbox', { name: `Select version ${version}` });
 
     const openTraces = async (initialEntries?: string[]) => {
@@ -644,8 +644,7 @@ describe('MCPServerDetailPage', () => {
       expect(screen.getByRole('radio', { name: 'Traces' })).toBeChecked();
       expect(screen.queryByText(/Viewing version/)).not.toBeInTheDocument();
       expectTracesFilteredByVersions();
-      expect(selectAll()).not.toBeChecked();
-      expect(selectAll()).not.toBePartiallyChecked();
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'true');
       ['1', '2', '3'].forEach((version) => expect(versionCheckbox(version)).not.toBeChecked());
     });
 
@@ -655,7 +654,7 @@ describe('MCPServerDetailPage', () => {
       await userEvent.click(versionCheckbox('1'));
       await waitFor(() => expectTracesFilteredByVersions('1'));
       expect(versionCheckbox('1')).toBeChecked();
-      expect(selectAll()).toBePartiallyChecked();
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'false');
 
       await userEvent.click(versionCheckbox('3'));
       await waitFor(() => expectTracesFilteredByVersions('3', '1'));
@@ -663,9 +662,11 @@ describe('MCPServerDetailPage', () => {
       await userEvent.click(versionCheckbox('1'));
       await waitFor(() => expectTracesFilteredByVersions('3'));
 
+      // With the last version unticked there is nothing to show; All traces stays off.
       await userEvent.click(versionCheckbox('3'));
-      await waitFor(() => expectTracesFilteredByVersions());
-      expect(selectAll()).not.toBePartiallyChecked();
+      expect(await screen.findByText('No version selected')).toBeInTheDocument();
+      expect(screen.queryByTestId('traces-v3-logs')).not.toBeInTheDocument();
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'false');
     });
 
     it('ticks a version when its row is clicked, without changing the previewed version', async () => {
@@ -688,28 +689,40 @@ describe('MCPServerDetailPage', () => {
       expect(screen.queryByTestId('traces-v3-logs')).not.toBeInTheDocument();
     });
 
-    it('cycles the header checkbox through none, some and all', async () => {
+    it('goes back to every trace of the server from the All traces button', async () => {
       await openTraces();
 
-      await userEvent.click(selectAll());
-      await waitFor(() => expectTracesFilteredByVersions('3', '2', '1'));
-      expect(selectAll()).toBeChecked();
-      expect(selectAll()).not.toBePartiallyChecked();
+      await userEvent.click(versionCheckbox('3'));
+      await userEvent.click(versionCheckbox('1'));
+      await waitFor(() => expectTracesFilteredByVersions('3', '1'));
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'false');
+
+      await userEvent.click(allTraces());
+      await waitFor(() => expectTracesFilteredByVersions());
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'true');
+      ['1', '2', '3'].forEach((version) => expect(versionCheckbox(version)).not.toBeChecked());
+    });
+
+    it('shows no traces when All traces is turned off, until a version is ticked', async () => {
+      await openTraces();
+
+      await userEvent.click(allTraces());
+
+      expect(await screen.findByText('No version selected')).toBeInTheDocument();
+      expect(screen.getByText('Select one or more versions, or All traces, to view traces.')).toBeInTheDocument();
+      expect(screen.queryByTestId('traces-v3-logs')).not.toBeInTheDocument();
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'false');
+      ['1', '2', '3'].forEach((version) => expect(versionCheckbox(version)).not.toBeChecked());
 
       await userEvent.click(versionCheckbox('2'));
-      await waitFor(() => expectTracesFilteredByVersions('3', '1'));
-      expect(selectAll()).not.toBeChecked();
-      expect(selectAll()).toBePartiallyChecked();
+      expect(await screen.findByTestId('traces-v3-logs')).toBeInTheDocument();
+      expectTracesFilteredByVersions('2');
+      expect(screen.queryByText('No version selected')).not.toBeInTheDocument();
 
-      // From the dash the header ticks the rest.
-      await userEvent.click(selectAll());
-      await waitFor(() => expectTracesFilteredByVersions('3', '2', '1'));
-      expect(selectAll()).toBeChecked();
-
-      await userEvent.click(selectAll());
+      await userEvent.click(allTraces());
       await waitFor(() => expectTracesFilteredByVersions());
-      expect(selectAll()).not.toBeChecked();
-      expect(selectAll()).not.toBePartiallyChecked();
+      expect(allTraces()).toHaveAttribute('aria-pressed', 'true');
+      expect(versionCheckbox('2')).not.toBeChecked();
     });
 
     it('shows the checkboxes only in Traces mode and keeps the ticks while the mode changes', async () => {

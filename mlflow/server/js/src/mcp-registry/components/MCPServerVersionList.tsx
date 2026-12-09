@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from 'react';
-import { Empty, Tag, Typography, useDesignSystemTheme } from '@databricks/design-system';
+import { Empty, Tag, ToggleButton, Typography, useDesignSystemTheme } from '@databricks/design-system';
 import { FormattedMessage, useIntl } from 'react-intl';
 
 import { RegistryVersionList } from '../../common/components/RegistryVersionList';
@@ -66,7 +66,8 @@ export const MCPServerVersionList = ({
   onSelectComparedVersion,
   tracedVersions,
   onToggleTracedVersion,
-  onToggleAllTracedVersions,
+  showAllTraces,
+  onShowAllTracesChange,
   isLoading,
   serverDisplayName,
   aliasesByVersion,
@@ -81,7 +82,9 @@ export const MCPServerVersionList = ({
   /** The versions ticked in the traces mode, where the rows have checkboxes instead of being selectable. */
   tracedVersions?: string[];
   onToggleTracedVersion?: (version: string) => void;
-  onToggleAllTracedVersions?: () => void;
+  /** Whether the "All traces" button of the traces mode is pressed. */
+  showAllTraces?: boolean;
+  onShowAllTracesChange?: (showAllTraces: boolean) => void;
   isLoading?: boolean;
   serverDisplayName: string;
   aliasesByVersion: Record<string, string[]>;
@@ -90,15 +93,23 @@ export const MCPServerVersionList = ({
   const intl = useIntl();
   const selection = useMemo(
     () =>
-      mode === MCPServerDetailViewMode.TRACES && tracedVersions && onToggleTracedVersion && onToggleAllTracedVersions
+      mode === MCPServerDetailViewMode.TRACES && tracedVersions && onToggleTracedVersion && onShowAllTracesChange
         ? {
             selectedKeys: tracedVersions,
             onToggle: onToggleTracedVersion,
-            onToggleAll: onToggleAllTracedVersions,
-            selectAllLabel: intl.formatMessage({
-              defaultMessage: 'Select all versions',
-              description: 'Aria label for the select-all checkbox of the MCP server versions table in traces mode',
-            }),
+            headerAction: (
+              <ToggleButton
+                componentId="mlflow.mcp_registry.detail.versions.all_traces"
+                size="small"
+                pressed={Boolean(showAllTraces)}
+                onPressedChange={onShowAllTracesChange}
+              >
+                <FormattedMessage
+                  defaultMessage="All traces"
+                  description="Toggle in the header of the MCP server versions table in traces mode. Pressed, it shows every trace linked to the server and no version is ticked; unpressed, only the traces of the ticked versions are shown"
+                />
+              </ToggleButton>
+            ),
             getSelectLabel: (version: string) =>
               intl.formatMessage(
                 {
@@ -109,7 +120,7 @@ export const MCPServerVersionList = ({
               ),
           }
         : undefined,
-    [mode, tracedVersions, onToggleTracedVersion, onToggleAllTracedVersions, intl],
+    [mode, tracedVersions, onToggleTracedVersion, showAllTraces, onShowAllTracesChange, intl],
   );
   const renderVersion = useCallback(
     (version: MCPServerVersion) => (

@@ -5,6 +5,7 @@ import {
   Button,
   ColumnsIcon,
   DropdownMenu,
+  Empty,
   ForkHorizontalIcon,
   GenericSkeleton,
   Header,
@@ -89,7 +90,7 @@ const MCPServerDetailPage = () => {
   const { viewState, setPreviewMode, setCompareMode, setTracesMode, setComparedVersion, switchSides } =
     useMCPServerDetailViewState(versions, selectedVersion, setSelectedVersion);
 
-  const { tracedVersions, toggleTracedVersion, toggleAllTracedVersions } = useMCPServerTracedVersions(
+  const { showAllTraces, tracedVersions, toggleTracedVersion, setShowAllTraces } = useMCPServerTracedVersions(
     serverName,
     versions,
   );
@@ -371,7 +372,8 @@ const MCPServerDetailPage = () => {
               onSelectComparedVersion={setComparedVersion}
               tracedVersions={tracedVersions}
               onToggleTracedVersion={toggleTracedVersion}
-              onToggleAllTracedVersions={toggleAllTracedVersions}
+              showAllTraces={showAllTraces}
+              onShowAllTracesChange={setShowAllTraces}
               isLoading={versionsLoading}
               serverDisplayName={displayName}
               aliasesByVersion={aliasesByVersion}
@@ -399,7 +401,42 @@ const MCPServerDetailPage = () => {
               onSwitchSides={switchSides}
             />
           ) : viewState.mode === MCPServerDetailViewMode.TRACES ? (
-            <MCPServerVersionTracesView serverName={serverName} versions={tracedVersions} />
+            showAllTraces || tracedVersions.length > 0 ? (
+              <MCPServerVersionTracesView serverName={serverName} versions={tracedVersions} />
+            ) : (
+              <div
+                css={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  height: '100%',
+                  minHeight: 400,
+                  width: '100%',
+                  '& > div': {
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  },
+                }}
+              >
+                <Empty
+                  title={
+                    <FormattedMessage
+                      defaultMessage="No version selected"
+                      description="Title of the empty state of the traces mode of the MCP server details page, shown when the All traces toggle is off and no version is ticked"
+                    />
+                  }
+                  description={
+                    <FormattedMessage
+                      defaultMessage="Select one or more versions, or All traces, to view traces."
+                      description="Description of the empty state of the traces mode of the MCP server details page, shown when the All traces toggle is off and no version is ticked"
+                    />
+                  }
+                />
+              </div>
+            )
           ) : (
             <MCPServerVersionDetail
               server={server}

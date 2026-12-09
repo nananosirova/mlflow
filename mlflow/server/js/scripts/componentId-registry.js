@@ -1922,6 +1922,7 @@ module.exports = {
   "mlflow.mcp_registry.detail.version_status_tag": "",
   "mlflow.mcp_registry.detail.version_tabs": "",
   "mlflow.mcp_registry.detail.versions": "",
+  "mlflow.mcp_registry.detail.versions.all_traces": "",
   "mlflow.mcp_registry.detail.versions_error": "",
   "mlflow.mcp_registry.detail.view_details_drawer": "",
   "mlflow.mcp_registry.detail.view_toggle": "",

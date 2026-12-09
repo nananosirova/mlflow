@@ -25,14 +25,10 @@ export interface RegistryVersionSelection {
   /** Keys of the ticked rows. */
   selectedKeys: string[];
   onToggle: (key: string) => void;
-  /** Called by the header checkbox, which is ticked when every listed row is and dashed when only some are. */
-  onToggleAll: () => void;
-  selectAllLabel: string;
   getSelectLabel: (key: string) => string;
+  /** Shown at the end of the header, e.g. a control that clears the ticks. */
+  headerAction?: ReactNode;
 }
-
-// TableRowSelectCell aligns its checkbox to the top; the rows here are taller than one line.
-const selectCellAlign = { '.table-row-select-cell': { alignItems: 'center' } } as const;
 
 /**
  * The version column of a registry detail page: one selectable row per version, with a chevron on the selected
@@ -67,12 +63,18 @@ export const RegistryVersionList = <V,>({
   hasMoreVersions?: boolean;
   compareMode?: RegistryVersionCompareMode;
   /**
-   * Opt-in: gives every row a checkbox and the header a select-all checkbox, replacing row selection. Clicking a
-   * row ticks it. Not meant to be combined with `compareMode`.
+   * Opt-in: gives every row a checkbox, replacing row selection. Clicking a row ticks it. Not meant to be
+   * combined with `compareMode`.
    */
   selection?: RegistryVersionSelection;
 }) => {
   const { theme } = useDesignSystemTheme();
+
+  // TableRowSelectCell aligns its checkbox to the top, but the rows here are taller than one line. The right
+  // padding centers the checkbox on the same vertical line as the controls a compare mode puts at the row end.
+  const selectCellAlign = {
+    '.table-row-select-cell': { alignItems: 'center', paddingRight: theme.spacing.md },
+  } as const;
 
   const columns = useMemo<ColumnDef<V>[]>(
     () => [{ id: 'version', header, cell: ({ row }) => renderVersion(row.original) }],
@@ -90,8 +92,6 @@ export const RegistryVersionList = <V,>({
 
   const tickedKeys = useMemo(() => new Set(selection?.selectedKeys), [selection?.selectedKeys]);
   const rows = table.getRowModel().rows;
-  const tickedRowCount = rows.filter((row) => tickedKeys.has(row.id)).length;
-  const allRowsTicked = rows.length > 0 && tickedRowCount === rows.length;
 
   const headerCells = table.getLeafHeaders().map((leafHeader) => (
     <TableHeader componentId={`${componentId}.header`} key={leafHeader.id}>
@@ -108,21 +108,23 @@ export const RegistryVersionList = <V,>({
         // the rows can be ticked, instead of only on hover.
         someRowsSelected={selection ? true : undefined}
       >
-        {selection ? (
-          <TableRow isHeader css={selectCellAlign}>
-            <TableRowSelectCell
-              componentId={`${componentId}.select_all`}
-              checked={allRowsTicked}
-              indeterminate={tickedRowCount > 0 && !allRowsTicked}
-              onChange={selection.onToggleAll}
-              isDisabled={isLoading || rows.length === 0}
-              checkboxLabel={selection.selectAllLabel}
-            />
-            {headerCells}
-          </TableRow>
-        ) : (
-          <TableRow isHeader>{headerCells}</TableRow>
-        )}
+        <TableRow isHeader>
+          {headerCells}
+          {selection?.headerAction && (
+            <TableHeader
+              componentId={`${componentId}.header_action`}
+              // Only as wide as the action, and short enough to leave the header as tall as without it.
+              css={{
+                flex: '0 0 auto',
+                alignItems: 'center',
+                paddingTop: theme.spacing.xs,
+                paddingBottom: theme.spacing.xs,
+              }}
+            >
+              {selection.headerAction}
+            </TableHeader>
+          )}
+        </TableRow>
         {isLoading ? (
           <TableSkeletonRows table={table} />
         ) : (
@@ -134,9 +136,19 @@ export const RegistryVersionList = <V,>({
                 <TableRow
                   key={key}
                   aria-selected={isTicked}
-                  css={{ cursor: 'pointer', ...selectCellAlign }}
+                  css={{
+                    cursor: 'pointer',
+                    // Same highlight a compare mode gives its two picked rows.
+                    backgroundColor: isTicked ? theme.colors.actionDefaultBackgroundHover : 'transparent',
+                    ...selectCellAlign,
+                  }}
                   onClick={() => selection.onToggle(key)}
                 >
+                  {row.getAllCells().map((cell) => (
+                    <TableCell key={cell.id} css={{ alignItems: 'center' }}>
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </TableCell>
+                  ))}
                   <TableRowSelectCell
                     componentId={`${componentId}.select_row`}
                     checked={isTicked}
@@ -145,11 +157,6 @@ export const RegistryVersionList = <V,>({
                     // The row ticks itself when clicked; a click on the checkbox must not tick it twice.
                     onClick={(event: React.MouseEvent) => event.stopPropagation()}
                   />
-                  {row.getAllCells().map((cell) => (
-                    <TableCell key={cell.id} css={{ alignItems: 'center' }}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
                 </TableRow>
               );
             }
