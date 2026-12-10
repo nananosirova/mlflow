@@ -4980,7 +4980,7 @@ message LoggedModelParameter {
 message SearchTracesV3 {
   option (scalapb.message).extends = "com.databricks.rpc.RPC[$this.Response]";
 
-  // A list of MLflow experiments to search over.
+  // A list of MLflow experiments to search over. Required unless ``search_workspace`` is set.
   repeated TraceLocation locations = 1;
 
   // A filter expression over trace attributes and tags that allows returning a subset of
@@ -4996,6 +4996,11 @@ message SearchTracesV3 {
 
   // Token indicating the page of traces to fetch.
   optional string page_token = 5;
+
+  // If true, search every active experiment in the active workspace that the caller can read,
+  // instead of the experiments named in ``locations``. Cannot be combined with ``locations``.
+  // Only supported by database-backed tracking stores.
+  optional bool search_workspace = 6;
 
   message Response {
     // Information about traces that match the search criteria.

@@ -316,6 +316,7 @@ from mlflow.store.model_registry.rest_store import RestStore as ModelRegistryRes
 from mlflow.store.model_registry.sqlalchemy_store import SqlAlchemyStore as RegistryStore
 from mlflow.store.tracking import MAX_RESULTS_QUERY_TRACE_METRICS, SEARCH_MAX_RESULTS_THRESHOLD
 from mlflow.store.tracking.databricks_rest_store import DatabricksTracingRestStore
+from mlflow.store.tracking.file_store import FileStore
 from mlflow.telemetry.schemas import Record, Status
 from mlflow.tracing.analysis import TraceFilterCorrelationResult
 from mlflow.tracing.constant import SpansLocation, TraceTagKey
@@ -4761,6 +4762,101 @@ def test_search_traces_v3_empty_page_token(mock_get_request_message, mock_tracki
     call_kwargs = mock_tracking_store.search_traces.call_args.kwargs
     assert call_kwargs.get("page_token") is None
     assert call_kwargs.get("max_results") == 10
+
+
+_EXPERIMENT_LOCATION = {"mlflow_experiment": {"experiment_id": "1"}}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_locations"),
+    [
+        ({"locations": [_EXPERIMENT_LOCATION]}, ["1"]),
+        ({"locations": [_EXPERIMENT_LOCATION], "search_workspace": False}, ["1"]),
+        # An empty list names no experiment, which is not the same as leaving `locations` out.
+        ({"locations": []}, []),
+        ({"search_workspace": True}, None),
+        ({"search_workspace": True, "locations": []}, None),
+    ],
+)
+def test_search_traces_v3_search_workspace(mock_tracking_store, body, expected_locations):
+    mock_tracking_store.supports_workspace_trace_search = True
+    mock_tracking_store.search_traces.return_value = ([], None)
+
+    with app.test_request_context("/api/3.0/mlflow/traces/search", method="POST", json=body):
+        response = _search_traces_v3()
+
+    assert response.status_code == 200
+    mock_tracking_store.search_traces.assert_called_once()
+    assert mock_tracking_store.search_traces.call_args.kwargs["locations"] == expected_locations
+
+
+@pytest.mark.parametrize("body", [{}, {"locations": None}, {"search_workspace": False}])
+def test_search_traces_v3_requires_locations_or_search_workspace(mock_tracking_store, body):
+    mock_tracking_store.supports_workspace_trace_search = True
+    with app.test_request_context("/api/3.0/mlflow/traces/search", method="POST", json=body):
+        response = _search_traces_v3()
+
+    assert response.status_code == 400
+    error = json.loads(response.get_data())
+    assert error["error_code"] == ErrorCode.Name(INVALID_PARAMETER_VALUE)
+    assert "Missing value for required parameter 'locations'" in error["message"]
+    assert "set `search_workspace`" in error["message"]
+    mock_tracking_store.search_traces.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            {"search_workspace": True, "locations": [_EXPERIMENT_LOCATION]},
+            "`search_workspace` cannot be combined with `locations`",
+        ),
+        ({"search_workspace": "yes"}, "Invalid value \"yes\" for parameter 'search_workspace'"),
+    ],
+)
+def test_search_traces_v3_rejects_invalid_search_workspace(mock_tracking_store, body, message):
+    with app.test_request_context("/api/3.0/mlflow/traces/search", method="POST", json=body):
+        response = _search_traces_v3()
+
+    assert response.status_code == 400
+    error = json.loads(response.get_data())
+    assert error["error_code"] == ErrorCode.Name(INVALID_PARAMETER_VALUE)
+    assert message in error["message"]
+    mock_tracking_store.search_traces.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            {"search_workspace": True},
+            "`search_workspace` is not supported by this server's tracking store",
+        ),
+        (
+            {},
+            "Missing value for required parameter 'locations'. See the API docs",
+        ),
+    ],
+)
+def test_search_traces_v3_with_a_store_that_cannot_search_a_workspace(
+    tmp_path, monkeypatch, body, message
+):
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
+    store = FileStore(str(tmp_path))
+
+    with (
+        mock.patch("mlflow.server.handlers._get_tracking_store", return_value=store) as get_store,
+        mock.patch.object(store, "search_traces") as search_traces,
+        app.test_request_context("/api/3.0/mlflow/traces/search", method="POST", json=body),
+    ):
+        response = _search_traces_v3()
+
+    get_store.assert_called_once()
+    search_traces.assert_not_called()
+    assert response.status_code == 400
+    error = json.loads(response.get_data())
+    assert error["error_code"] == ErrorCode.Name(INVALID_PARAMETER_VALUE)
+    assert message in error["message"]
 
 
 def test_deprecated_search_traces_v2_empty_page_token(

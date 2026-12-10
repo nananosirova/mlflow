@@ -1,6 +1,7 @@
 import base64
 import json
 import sqlite3
+from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -8,10 +9,12 @@ import pytest
 from cachetools import TTLCache
 from flask import Flask, g
 from flask import request as flask_request
+from flask.testing import FlaskClient
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 from starlette.testclient import TestClient
 from werkzeug.datastructures import Authorization
+from werkzeug.test import TestResponse
 
 from mlflow.entities import ViewType
 from mlflow.entities.model_registry.registered_model_tag import RegisteredModelTag
@@ -43,6 +46,7 @@ from mlflow.store.model_registry.sqlalchemy_workspace_store import (
 from mlflow.store.tracking.databricks_rest_store import DatabricksTracingRestStore
 from mlflow.store.tracking.file_store import FileStore
 from mlflow.store.tracking.rest_store import RestStore as TrackingRestStore
+from mlflow.store.tracking.sqlalchemy_store import SqlAlchemyStore
 from mlflow.store.tracking.sqlalchemy_workspace_store import WorkspaceAwareSqlAlchemyStore
 from mlflow.utils import workspace_context
 from mlflow.utils.proto_json_utils import parse_dict
@@ -248,6 +252,7 @@ def test_experiment_auth_validates_filter_before_rewriting(monkeypatch, invalid_
             "POST",
             {"order_by": [{"ascending": "invalid"}], "experiment_ids": ["1"]},
         ),
+        (auth._scope_trace_search_query, "POST", {"search_workspace": True, "max_results": "x"}),
     ],
 )
 @pytest.mark.parametrize("sort_keys", [False, True])
@@ -2871,3 +2876,457 @@ def test_registered_model_search_scopes_models_and_prompts_before_search(
     assert names("") == sorted(["model-05", "model-15", odd_name])
     assert names(_PROMPT_FILTER) == ["prompt-07"]
     assert names(f"{_PROMPT_FILTER} AND name LIKE 'model-%'") == []
+
+
+@dataclass
+class _TraceSearchClient:
+    client: FlaskClient
+    path: str
+    headers: dict[str, str]
+
+    def search(self, **body) -> TestResponse:
+        return self.client.post(self.path, json=body, headers=self.headers)
+
+
+def _trace_search_client(prefix, username, password) -> _TraceSearchClient:
+    path = f"{prefix}/3.0/mlflow/traces/search"
+    app = Flask(__name__)
+    app.before_request(auth._before_request)
+    app.after_request(auth._after_request)
+    app.add_url_rule(path, view_func=handlers._search_traces_v3, methods=["POST"])
+    headers = {
+        "Authorization": Authorization(
+            "basic", {"username": username, "password": password}
+        ).to_header()
+    }
+    return _TraceSearchClient(client=app.test_client(), path=path, headers=headers)
+
+
+def _trace_experiment_ids(response):
+    return sorted(
+        trace["trace_location"]["mlflow_experiment"]["experiment_id"]
+        for trace in response.json.get("traces", [])
+    )
+
+
+@pytest.mark.parametrize("prefix", ["/api", "/ajax-api"])
+@pytest.mark.parametrize(
+    ("grants", "scope_filter", "expected"),
+    [
+        ([("experiment", "readable", READ)], "trace.experiment_id IN ('{readable}')", ["readable"]),
+        (
+            [("experiment", "*", READ), ("experiment", "denied", DENY)],
+            "trace.experiment_id NOT IN ('{denied}')",
+            ["readable"],
+        ),
+        ([("experiment", "*", READ)], "", ["denied", "readable"]),
+        # Managing the workspace is not being a server admin, and a narrower grant cannot
+        # restrict it.
+        ([("workspace", "*", MANAGE), ("experiment", "denied", DENY)], "", ["denied", "readable"]),
+    ],
+)
+def test_workspace_trace_search_is_scoped_before_storage(
+    large_scope_search_setup, monkeypatch, prefix, grants, scope_filter, expected
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    experiments = {name: tracking.create_experiment(name) for name in ("readable", "denied")}
+    for name, experiment_id in experiments.items():
+        tracking.log_spans(experiment_id, [create_test_span(trace_id=f"tr-{name}")])
+    with workspace_context.WorkspaceContext("team-b"):
+        other_workspace = tracking.create_experiment("other-workspace")
+        tracking.log_spans(other_workspace, [create_test_span(trace_id="tr-other-workspace")])
+    for resource_type, pattern, permission in grants:
+        auth_store.add_role_permission(
+            role.id, resource_type, experiments.get(pattern, pattern), permission.name
+        )
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+    list_experiments = Mock(wraps=tracking.search_experiments)
+    monkeypatch.setattr(tracking, "search_experiments", list_experiments)
+
+    response = _trace_search_client(prefix, username, password).search(search_workspace=True)
+
+    assert response.status_code == 200
+    search.assert_called_once()
+    assert search.call_args.kwargs["locations"] is None
+    assert search.call_args.kwargs["filter_string"] == scope_filter.format(**experiments)
+    list_experiments.assert_not_called()
+    assert _trace_experiment_ids(response) == sorted(experiments[name] for name in expected)
+
+
+@pytest.mark.parametrize(
+    "grants",
+    [
+        [("readable", READ)],
+        [("*", READ), ("denied", DENY)],
+    ],
+)
+@pytest.mark.parametrize(
+    ("caller_filter", "expected"),
+    [
+        ("trace.experiment_id = '{denied}'", []),
+        ("trace.experiment_id IN ('{readable}', '{denied}')", ["readable"]),
+    ],
+)
+def test_workspace_trace_search_filter_cannot_widen_the_scope(
+    large_scope_search_setup, grants, caller_filter, expected
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    experiments = {name: tracking.create_experiment(name) for name in ("readable", "denied")}
+    for name, experiment_id in experiments.items():
+        tracking.log_spans(experiment_id, [create_test_span(trace_id=f"tr-{name}")])
+    for pattern, permission in grants:
+        auth_store.add_role_permission(
+            role.id, "experiment", experiments.get(pattern, pattern), permission.name
+        )
+
+    response = _trace_search_client("/api", username, password).search(
+        search_workspace=True, filter=caller_filter.format(**experiments)
+    )
+
+    assert response.status_code == 200
+    assert _trace_experiment_ids(response) == [experiments[name] for name in expected]
+
+
+def test_workspace_trace_search_scopes_a_filter_ending_in_a_backslash(
+    large_scope_search_setup, monkeypatch
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    experiments = {name: tracking.create_experiment(name) for name in ("readable", "denied")}
+    for name, experiment_id in experiments.items():
+        tracking.log_spans(experiment_id, [create_test_span(trace_id=f"tr-{name}")])
+        tracking.set_trace_tag(f"tr-{name}", "path", "C:\\tmp\\")
+    auth_store.add_role_permission(role.id, "experiment", experiments["readable"], READ.name)
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+    # The closing quote follows a backslash: the parser accepts it, but a clause appended after
+    # it would lose its own opening quote to this value.
+    caller_filter = r"tag.path = 'C:\tmp\'"
+
+    response = _trace_search_client("/api", username, password).search(
+        search_workspace=True, filter=caller_filter
+    )
+
+    assert response.status_code == 200
+    search.assert_called_once()
+    assert search.call_args.kwargs["filter_string"] == (
+        f"trace.experiment_id IN ('{experiments['readable']}') AND {caller_filter}"
+    )
+    assert _trace_experiment_ids(response) == [experiments["readable"]]
+
+
+@pytest.mark.parametrize("flag", [{}, {"search_workspace": False}])
+def test_named_trace_search_is_not_scoped_through_the_filter(
+    large_scope_search_setup, monkeypatch, flag
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    readable = tracking.create_experiment("readable")
+    tracking.log_spans(readable, [create_test_span(trace_id="tr-readable")])
+    auth_store.add_role_permission(role.id, "experiment", readable, READ.name)
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+
+    response = _trace_search_client("/api", username, password).search(
+        locations=[{"mlflow_experiment": {"experiment_id": readable}}],
+        filter="status = 'OK'",
+        **flag,
+    )
+
+    assert response.status_code == 200
+    search.assert_called_once()
+    assert search.call_args.kwargs["locations"] == [readable]
+    assert search.call_args.kwargs["filter_string"] == "status = 'OK'"
+
+
+def test_named_trace_search_leaves_a_malformed_field_to_the_handler(large_scope_search_setup):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    readable = tracking.create_experiment("readable")
+    auth_store.add_role_permission(role.id, "experiment", readable, READ.name)
+
+    response = _trace_search_client("/api", username, password).search(
+        locations=[{"mlflow_experiment": {"experiment_id": readable}}], max_results="abc"
+    )
+
+    assert response.status_code == 400
+    assert "Invalid value \"abc\" for parameter 'max_results'" in response.json["message"]
+
+
+@pytest.mark.parametrize(
+    "caller_filter",
+    ["status = 'OK' -- ", "status = 'OK' /*", "status = 'OK' OR status = 'ERROR'", "bad = 'x'"],
+)
+def test_workspace_trace_search_validates_filter_before_scoping(
+    large_scope_search_setup, monkeypatch, caller_filter
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    auth_store.add_role_permission(
+        role.id, "experiment", tracking.create_experiment("readable"), READ.name
+    )
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+
+    response = _trace_search_client("/api", username, password).search(
+        search_workspace=True, filter=caller_filter
+    )
+
+    assert response.status_code == 400
+    assert response.json["error_code"] == "INVALID_PARAMETER_VALUE"
+    search.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("grants", "body"),
+    [
+        ([("experiment", "*", READ), ("trace", "*", DENY)], {"search_workspace": True}),
+        ([("experiment", "readable", READ), ("trace", "*", DENY)], {"search_workspace": True}),
+        (
+            [("experiment", "*", READ), ("assessment", "*", DENY)],
+            {"search_workspace": True, "filter": "feedback.safety = 'no'"},
+        ),
+        (
+            [("experiment", "readable", READ), ("run", "*", DENY)],
+            {"search_workspace": True, "order_by": ["run_id DESC"]},
+        ),
+        # Without `search_workspace` a search has to name its experiments, and these name none,
+        # whatever the caller can read.
+        ([("experiment", "*", READ)], {}),
+        ([("experiment", "*", READ)], {"search_workspace": False}),
+    ],
+)
+def test_trace_search_denies_before_storage(large_scope_search_setup, monkeypatch, grants, body):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    experiments = {name: tracking.create_experiment(name) for name in ("readable", "denied")}
+    for resource_type, pattern, permission in grants:
+        auth_store.add_role_permission(
+            role.id, resource_type, experiments.get(pattern, pattern), permission.name
+        )
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+
+    response = _trace_search_client("/api", username, password).search(**body)
+
+    assert response.status_code == 403
+    search.assert_not_called()
+
+
+@pytest.mark.parametrize("grants", [[], [("trace", "*", DENY)]])
+def test_workspace_trace_search_without_a_readable_experiment_returns_an_empty_page(
+    large_scope_search_setup, monkeypatch, grants
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    ungranted = tracking.create_experiment("ungranted")
+    tracking.log_spans(ungranted, [create_test_span(trace_id="tr-ungranted")])
+    for resource_type, pattern, permission in grants:
+        auth_store.add_role_permission(role.id, resource_type, pattern, permission.name)
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+
+    response = _trace_search_client("/api", username, password).search(search_workspace=True)
+
+    assert response.status_code == 200
+    assert response.json == {}
+    search.assert_called_once()
+    assert search.call_args.kwargs["locations"] is None
+    assert search.call_args.kwargs["filter_string"] == (
+        "trace.experiment_id = '0' AND trace.experiment_id != '0'"
+    )
+
+
+def test_workspace_trace_search_over_several_readable_experiments(
+    large_scope_search_setup, monkeypatch
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    names = ("first", "second", "third", "ungranted", "denied")
+    experiments = {name: tracking.create_experiment(name) for name in names}
+    for name, experiment_id in experiments.items():
+        tracking.log_spans(experiment_id, [create_test_span(trace_id=f"tr-{name}")])
+    for name in ("first", "second", "third"):
+        auth_store.add_role_permission(role.id, "experiment", experiments[name], READ.name)
+    auth_store.add_role_permission(role.id, "experiment", experiments["denied"], DENY.name)
+    auth_store.add_role_permission(role.id, "assessment", "*", DENY.name)
+    read_scope = Mock(wraps=auth._get_resource_read_scope_for_user)
+    monkeypatch.setattr(auth, "_get_resource_read_scope_for_user", read_scope)
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+    client = _trace_search_client("/api", username, password)
+
+    response = client.search(search_workspace=True)
+
+    assert response.status_code == 200
+    assert _trace_experiment_ids(response) == sorted(
+        experiments[name] for name in ("first", "second", "third")
+    )
+    read_scope.assert_called_once()
+
+    response = client.search(search_workspace=True, filter="feedback.safety = 'no'")
+    assert response.status_code == 403
+    assert search.call_count == 1
+
+    auth_store.add_role_permission(role.id, "experiment", experiments["ungranted"], READ.name)
+    response = client.search(search_workspace=True)
+    assert response.status_code == 200
+    assert _trace_experiment_ids(response) == sorted(
+        experiments[name] for name in ("first", "second", "third", "ungranted")
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "unparsed_field"),
+    [
+        ({"search_workspace": "true"}, "search_workspace"),
+        ({"max_results": "not-a-number", "search_workspace": True}, "max_results"),
+        # A body that is not an object, where the flag is only a list item.
+        (["search_workspace"], "search_workspace"),
+    ],
+)
+def test_trace_search_reports_a_body_whose_search_workspace_is_not_parsed(
+    large_scope_search_setup, monkeypatch, body, unparsed_field
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    auth_store.add_role_permission(role.id, "experiment", "*", READ.name)
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+    client = _trace_search_client("/api", username, password)
+
+    response = client.client.post(client.path, json=body, headers=client.headers)
+
+    assert response.status_code == 400
+    assert response.json["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert f"Failed to parse {unparsed_field} field" in response.json["message"]
+    search.assert_not_called()
+
+
+def test_workspace_trace_search_pages_never_expose_denied_experiments(
+    large_scope_search_setup, monkeypatch
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    experiments = {name: tracking.create_experiment(name) for name in ("readable", "denied")}
+    for index, name in enumerate(["readable", "denied", "readable", "denied", "readable"]):
+        tracking.log_spans(
+            experiments[name],
+            [
+                create_test_span(
+                    trace_id=f"tr-{index}",
+                    trace_num=1000 + index,
+                    start_ns=(index + 1) * 1_000_000_000,
+                    end_ns=(index + 2) * 1_000_000_000,
+                )
+            ],
+        )
+    auth_store.add_role_permission(role.id, "experiment", "*", READ.name)
+    auth_store.add_role_permission(role.id, "experiment", experiments["denied"], DENY.name)
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+    client = _trace_search_client("/api", username, password)
+
+    pages = []
+    body = {"search_workspace": True, "max_results": 1}
+    # Bounded so a regression that keeps handing out tokens fails instead of looping.
+    for _ in range(10):
+        response = client.search(**body)
+        assert response.status_code == 200
+        pages.append([trace["trace_id"] for trace in response.json.get("traces", [])])
+        if not (token := response.json.get("next_page_token")):
+            break
+        body = {"search_workspace": True, "max_results": 1, "page_token": token}
+
+    # Every page is full and there are exactly as many pages as readable traces. Dropping the
+    # denied rows from the response instead would show up here as empty pages in between.
+    assert pages == [["tr-4"], ["tr-2"], ["tr-0"]]
+    assert search.call_count == 3
+    for call in search.call_args_list:
+        assert call.kwargs["locations"] is None
+        assert call.kwargs["filter_string"] == (
+            f"trace.experiment_id NOT IN ('{experiments['denied']}')"
+        )
+
+
+def test_workspace_trace_search_translates_backend_scope_limits(
+    large_scope_search_setup, monkeypatch
+):
+    auth_store, tracking, _, role, username, password = large_scope_search_setup
+    readable_ids = [str(index + 10000) for index in range(1100)]
+    with auth_store.ManagedSessionMaker(read_only=False) as session:
+        session.add_all([
+            SqlRolePermission(
+                role_id=role.id,
+                resource_type="experiment",
+                resource_pattern=experiment_id,
+                permission=READ.name,
+            )
+            for experiment_id in readable_ids
+        ])
+    statements = []
+
+    def guard_parameters(conn, cursor, statement, parameters, context, executemany):
+        if not executemany and len(parameters) > 999:
+            statements.append((statement, parameters))
+            # Simulate a historical SQLite budget on Python versions without setlimit().
+            raise OperationalError(
+                statement, parameters, sqlite3.OperationalError("too many SQL variables")
+            )
+
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+    client = _trace_search_client("/api", username, password)
+    event.listen(tracking.engine, "before_cursor_execute", guard_parameters)
+    try:
+        response = client.search(search_workspace=True)
+    finally:
+        event.remove(tracking.engine, "before_cursor_execute", guard_parameters)
+
+    assert response.status_code == 400
+    assert response.json["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert "authorization scope exceeds a backend limit" in response.json["message"]
+    assert readable_ids[0] not in response.json["message"]
+    search.assert_called_once()
+    assert search.call_args.kwargs["locations"] is None
+    quoted_ids = ", ".join(f"'{experiment_id}'" for experiment_id in readable_ids)
+    assert search.call_args.kwargs["filter_string"] == f"trace.experiment_id IN ({quoted_ids})"
+    assert len(statements) == 1
+    assert len(statements[0][1]) > 999
+
+
+@pytest.mark.parametrize("mode", ["admin", "default-read", "default-read-deny"])
+def test_workspace_trace_search_preserves_admin_and_default_permissions(
+    large_scope_search_setup, monkeypatch, tmp_path, db_uri, request, mode
+):
+    auth_store, _, _, _, username, password = large_scope_search_setup
+    monkeypatch.setenv("MLFLOW_ENABLE_WORKSPACES", "false")
+    tracking = SqlAlchemyStore(db_uri, (tmp_path / "default-artifacts").as_uri())
+    request.addfinalizer(tracking._dispose_engine)
+    for module in (auth, handlers):
+        monkeypatch.setattr(module, "_get_tracking_store", lambda: tracking)
+    experiments = {name: tracking.create_experiment(name) for name in ("readable", "hidden")}
+    for name, experiment_id in experiments.items():
+        tracking.log_spans(experiment_id, [create_test_span(trace_id=f"tr-{name}")])
+    if mode == "admin":
+        username = "trace-admin"
+        auth_store.create_user(username, password, is_admin=True)
+    else:
+        monkeypatch.setattr(
+            auth, "auth_config", auth.auth_config._replace(default_permission=READ.name)
+        )
+        if mode == "default-read-deny":
+            role = auth_store.create_role(name="default-read", workspace=DEFAULT_WORKSPACE_NAME)
+            auth_store.assign_role_to_user(auth_store.get_user(username).id, role.id)
+            auth_store.add_role_permission(role.id, "experiment", experiments["hidden"], DENY.name)
+    search = Mock(wraps=tracking.search_traces)
+    monkeypatch.setattr(tracking, "search_traces", search)
+    list_experiments = Mock(wraps=tracking.search_experiments)
+    monkeypatch.setattr(tracking, "search_experiments", list_experiments)
+
+    response = _trace_search_client("/api", username, password).search(search_workspace=True)
+
+    assert response.status_code == 200
+    search.assert_called_once()
+    assert search.call_args.kwargs["locations"] is None
+    assert search.call_args.kwargs["filter_string"] == (
+        f"trace.experiment_id NOT IN ('{experiments['hidden']}')"
+        if mode == "default-read-deny"
+        else ""
+    )
+    list_experiments.assert_not_called()
+    assert _trace_experiment_ids(response) == (
+        [experiments["readable"]] if mode == "default-read-deny" else sorted(experiments.values())
+    )

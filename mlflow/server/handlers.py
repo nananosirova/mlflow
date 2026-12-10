@@ -373,6 +373,7 @@ from mlflow.server._request_keys import (
     SCOPED_EXPERIMENT_IDS,
     SCOPED_REGISTERED_MODEL_FILTER,
     SCOPED_SCORER_LIST,
+    SCOPED_TRACE_FILTER,
     SCORER_LIST_SCOPE_REQUIRED,
 )
 from mlflow.server._search_limits import translate_scoped_search_limits
@@ -1255,6 +1256,10 @@ def _get_scoped_experiment_filter() -> str | None:
 
 def _get_scoped_registered_model_filter() -> str | None:
     return getattr(g, SCOPED_REGISTERED_MODEL_FILTER, None) if has_request_context() else None
+
+
+def _get_scoped_trace_filter() -> str | None:
+    return getattr(g, SCOPED_TRACE_FILTER, None) if has_request_context() else None
 
 
 def _get_request_message(
@@ -4710,6 +4715,12 @@ def _get_trace() -> Response:
     return _wrap_response(response_message, pretty=False)
 
 
+def _raw_request_has_locations() -> bool:
+    # The parsed message cannot tell an empty `locations` from an omitted one, so read the raw body.
+    request_json = _get_normalized_request_json()
+    return isinstance(request_json, dict) and request_json.get("locations") is not None
+
+
 @catch_mlflow_exception
 @_disable_if_artifacts_only
 def _search_traces_v3():
@@ -4719,7 +4730,7 @@ def _search_traces_v3():
     request_message = _get_request_message(
         SearchTracesV3(),
         schema={
-            "locations": [_assert_array, _assert_required],
+            "locations": [_assert_array],
             "filter": [_assert_string],
             "max_results": [
                 _assert_intlike,
@@ -4727,21 +4738,48 @@ def _search_traces_v3():
             ],
             "order_by": [_assert_array, _assert_item_type_string],
             "page_token": [_assert_string],
+            "search_workspace": [_assert_bool],
         },
     )
-    experiment_ids = [
-        location.mlflow_experiment.experiment_id
-        for location in request_message.locations
-        if location.HasField("mlflow_experiment")
-    ]
+    store = _get_tracking_store()
+    supports_workspace_search = getattr(store, "supports_workspace_trace_search", False)
+    if request_message.search_workspace:
+        if request_message.locations:
+            raise MlflowException.invalid_parameter_value(
+                "`search_workspace` cannot be combined with `locations`."
+            )
+        if not supports_workspace_search:
+            raise MlflowException.invalid_parameter_value(
+                "Searching traces with `search_workspace` is not supported by this server's "
+                "tracking store. Specify the experiments to search in `locations`."
+            )
+        experiment_ids = None
+    elif not request_message.locations and not _raw_request_has_locations():
+        alternative = (
+            " Alternatively, set `search_workspace` to search every active experiment in the "
+            "workspace."
+            if supports_workspace_search
+            else ""
+        )
+        raise MlflowException.invalid_parameter_value(
+            f"{missing_value('locations')}{alternative} See the API docs for more information "
+            "about request parameters."
+        )
+    else:
+        experiment_ids = [
+            location.mlflow_experiment.experiment_id
+            for location in request_message.locations
+            if location.HasField("mlflow_experiment")
+        ]
 
-    traces, token = _get_tracking_store().search_traces(
-        locations=experiment_ids,
-        filter_string=request_message.filter,
-        max_results=request_message.max_results,
-        order_by=request_message.order_by,
-        page_token=request_message.page_token or None,
-    )
+    with translate_scoped_search_limits(_get_scoped_trace_filter() is not None):
+        traces, token = store.search_traces(
+            locations=experiment_ids,
+            filter_string=request_message.filter,
+            max_results=request_message.max_results,
+            order_by=request_message.order_by,
+            page_token=request_message.page_token or None,
+        )
     response_message = SearchTracesV3.Response()
     response_message.traces.extend([e.to_proto() for e in traces])
     if token:

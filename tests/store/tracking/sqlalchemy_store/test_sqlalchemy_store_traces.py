@@ -953,6 +953,73 @@ def test_search_traces_pagination(store_with_traces):
     assert token is None
 
 
+@pytest.mark.parametrize("kwargs", [{"locations": []}, {"experiment_ids": []}])
+def test_search_traces_with_empty_locations_matches_nothing(store_with_traces, kwargs):
+    assert store_with_traces.search_traces(**kwargs) == ([], None)
+
+
+def test_search_traces_without_locations_excludes_deleted_experiments(store_with_traces):
+    exp1 = store_with_traces.get_experiment_by_name("exp1").experiment_id
+    exp2 = store_with_traces.get_experiment_by_name("exp2").experiment_id
+    store_with_traces.delete_experiment(exp2)
+
+    traces, token = store_with_traces.search_traces()
+    assert [t.trace_id for t in traces] == ["tr-4", "tr-3", "tr-2"]
+    assert token is None
+    traces, token = store_with_traces.search_traces(max_results=2)
+    assert [t.trace_id for t in traces] == ["tr-4", "tr-3"]
+    traces, token = store_with_traces.search_traces(max_results=2, page_token=token)
+    assert [t.trace_id for t in traces] == ["tr-2"]
+    assert token is None
+    traces, _ = store_with_traces.search_traces(filter_string=f"trace.experiment_id = '{exp2}'")
+    assert traces == []
+
+    traces, _ = store_with_traces.search_traces(locations=[exp2])
+    assert [t.trace_id for t in traces] == ["tr-1", "tr-0"]
+    traces, _ = store_with_traces.search_traces(locations=[exp1, exp2])
+    assert [t.trace_id for t in traces] == ["tr-4", "tr-3", "tr-2", "tr-1", "tr-0"]
+
+    store_with_traces.restore_experiment(exp2)
+    traces, _ = store_with_traces.search_traces()
+    assert [t.trace_id for t in traces] == ["tr-4", "tr-3", "tr-2", "tr-1", "tr-0"]
+
+
+@pytest.mark.parametrize(
+    ("filter_string", "expected_ids"),
+    [
+        ("trace.experiment_id = '{exp1}'", ["tr-4", "tr-3", "tr-2"]),
+        ("trace.experiment_id != '{exp1}'", ["tr-1", "tr-0"]),
+        ("trace.experiment_id IN ('{exp1}', '{exp2}')", ["tr-4", "tr-3", "tr-2", "tr-1", "tr-0"]),
+        ("trace.experiment_id NOT IN ('{exp2}')", ["tr-4", "tr-3", "tr-2"]),
+        ("trace.experiment_id = '{exp1}' AND tag.fruit = 'apple'", ["tr-2"]),
+        ("trace.experiment_id = '{exp1}' AND trace.experiment_id != '{exp1}'", []),
+        ("trace.experiment_id = '9223372036854775807'", []),
+    ],
+)
+def test_search_traces_experiment_id_filter(store_with_traces, filter_string, expected_ids):
+    exp1 = store_with_traces.get_experiment_by_name("exp1").experiment_id
+    exp2 = store_with_traces.get_experiment_by_name("exp2").experiment_id
+
+    traces, _ = store_with_traces.search_traces(
+        filter_string=filter_string.format(exp1=exp1, exp2=exp2)
+    )
+    assert [t.trace_id for t in traces] == expected_ids
+
+
+def test_search_traces_experiment_id_filter_narrows_named_locations(store_with_traces):
+    exp1 = store_with_traces.get_experiment_by_name("exp1").experiment_id
+    exp2 = store_with_traces.get_experiment_by_name("exp2").experiment_id
+
+    traces, _ = store_with_traces.search_traces(
+        locations=[exp1], filter_string=f"trace.experiment_id IN ('{exp1}', '{exp2}')"
+    )
+    assert [t.trace_id for t in traces] == ["tr-4", "tr-3", "tr-2"]
+    traces, _ = store_with_traces.search_traces(
+        locations=[exp1], filter_string=f"trace.experiment_id = '{exp2}'"
+    )
+    assert traces == []
+
+
 @pytest.mark.parametrize("page_size", [5, 2, 1])
 def test_search_traces_last_full_page_offers_no_token(store, page_size):
     # A page that ends exactly on the last trace used to hand back a token anyway, because the

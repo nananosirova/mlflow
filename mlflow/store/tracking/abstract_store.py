@@ -515,6 +515,15 @@ class AbstractStore(SkillRegistryMixin, MCPServerRegistryMixin, GatewayStoreMixi
             f"{self.__class__.__name__} does not support `get_online_trace_details`."
         )
 
+    @property
+    def supports_workspace_trace_search(self) -> bool:
+        """Whether ``search_traces`` accepts a search that names no location.
+
+        A store with this capability reads such a search as one over every active experiment in
+        the active workspace.
+        """
+        return False
+
     def search_traces(
         self,
         experiment_ids: list[str] | None = None,
@@ -536,7 +545,8 @@ class AbstractStore(SkillRegistryMixin, MCPServerRegistryMixin, GatewayStoreMixi
             page_token: Token specifying the next page of results. It should be obtained from
                 a ``search_traces`` call.
             model_id: If specified, return traces associated with the model ID.
-            locations: A list of locations to search over.
+            locations: A list of locations to search over. Required unless the store's
+                ``supports_workspace_trace_search`` is true.
 
         Returns:
             A tuple of a list of :py:class:`TraceInfo <mlflow.entities.TraceInfo>` objects that

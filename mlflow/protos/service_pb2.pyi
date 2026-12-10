@@ -5117,6 +5117,7 @@ class SearchTracesV3(_message.Message):
     MAX_RESULTS_FIELD_NUMBER: _builtins.int
     ORDER_BY_FIELD_NUMBER: _builtins.int
     PAGE_TOKEN_FIELD_NUMBER: _builtins.int
+    SEARCH_WORKSPACE_FIELD_NUMBER: _builtins.int
     filter: _builtins.str
     """A filter expression over trace attributes and tags that allows returning a subset of
     traces. The syntax is a subset of SQL that supports ANDing together binary operations
@@ -5126,9 +5127,14 @@ class SearchTracesV3(_message.Message):
     """Maximum number of traces desired. Max threshold is 500."""
     page_token: _builtins.str
     """Token indicating the page of traces to fetch."""
+    search_workspace: _builtins.bool
+    """If true, search every active experiment in the active workspace that the caller can read,
+    instead of the experiments named in ``locations``. Cannot be combined with ``locations``.
+    Only supported by database-backed tracking stores.
+    """
     @_builtins.property
     def locations(self) -> _containers.RepeatedCompositeFieldContainer[Global___TraceLocation]:
-        """A list of MLflow experiments to search over."""
+        """A list of MLflow experiments to search over. Required unless ``search_workspace`` is set."""
 
     @_builtins.property
     def order_by(self) -> _containers.RepeatedScalarFieldContainer[_builtins.str]:
@@ -5142,10 +5148,11 @@ class SearchTracesV3(_message.Message):
         max_results: _builtins.int | None = ...,
         order_by: _abc.Iterable[_builtins.str] | None = ...,
         page_token: _builtins.str | None = ...,
+        search_workspace: _builtins.bool | None = ...,
     ) -> None: ...
-    _HasFieldArgType: _TypeAlias = _typing.Literal["filter", b"filter", "max_results", b"max_results", "page_token", b"page_token"]  # noqa: Y015
+    _HasFieldArgType: _TypeAlias = _typing.Literal["filter", b"filter", "max_results", b"max_results", "page_token", b"page_token", "search_workspace", b"search_workspace"]  # noqa: Y015
     def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
-    _ClearFieldArgType: _TypeAlias = _typing.Literal["filter", b"filter", "locations", b"locations", "max_results", b"max_results", "order_by", b"order_by", "page_token", b"page_token"]  # noqa: Y015
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["filter", b"filter", "locations", b"locations", "max_results", b"max_results", "order_by", b"order_by", "page_token", b"page_token", "search_workspace", b"search_workspace"]  # noqa: Y015
     def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
     def WhichOneof(self, oneof_group: _Never) -> None: ...
 
