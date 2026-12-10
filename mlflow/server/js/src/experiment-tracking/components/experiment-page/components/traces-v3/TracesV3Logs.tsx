@@ -253,8 +253,8 @@ const TracesV3LogsImpl = React.memo(
     const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
     useRegisterSelectedIds('selectedTraceIds', rowSelection);
 
-    // Left undefined in the workspace-wide mode so the request body omits `locations`: the backend
-    // reads a missing field as "every experiment in the workspace" and an empty list as "nothing".
+    // Left undefined in the workspace-wide mode, which the search hook sends as `search_workspace`.
+    // An empty list would search nothing.
     const traceSearchLocations = useMemo(
       () => {
         if (workspaceWide) {

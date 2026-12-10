@@ -345,32 +345,40 @@ describe('useSearchMlflowTraces', () => {
     });
   });
 
-  test('omits locations from the request body when searching the whole workspace', async () => {
-    jest.mocked(fetchAPI).mockResolvedValueOnce({ traces: [{ trace_id: 'trace_1' }], next_page_token: undefined });
+  test.each([
+    { paginated: false, maxResults: 10000 },
+    { paginated: true, maxResults: 100 },
+  ])(
+    'asks for a workspace search when no locations are given (infinite pagination: $paginated)',
+    async ({ paginated, maxResults }) => {
+      jest.mocked(shouldUseInfinitePaginatedTraces).mockReturnValue(paginated);
+      jest.mocked(fetchAPI).mockResolvedValueOnce({ traces: [{ trace_id: 'trace_1' }], next_page_token: undefined });
 
-    const { result } = renderHook(
-      () =>
-        useSearchMlflowTraces({
-          locations: undefined,
-          filters: [
-            { column: MCP_SERVER_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'com.example/weather' },
-            { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: '1.0.0' },
-          ],
-        }),
-      { wrapper: createWrapper() },
-    );
+      const { result } = renderHook(
+        () =>
+          useSearchMlflowTraces({
+            locations: undefined,
+            filters: [
+              { column: MCP_SERVER_COLUMN_ID, operator: FilterOperator.EQUALS, value: 'com.example/weather' },
+              { column: MCP_SERVER_VERSION_COLUMN_ID, operator: FilterOperator.EQUALS, value: '1.0.0' },
+            ],
+          }),
+        { wrapper: createWrapper() },
+      );
 
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(fetchAPI).toHaveBeenCalledTimes(1);
-    const [url, { body }] = jest.mocked(fetchAPI).mock.calls[0] as [string, { body: unknown }];
-    expect(url).toEqual('/ajax-api/3.0/mlflow/traces/search');
-    // The backend reads a missing `locations` as "the whole workspace" and `[]` as "nothing".
-    const serializedBody = JSON.parse(JSON.stringify(body));
-    expect(serializedBody).not.toHaveProperty('locations');
-    expect(serializedBody.filter).toEqual("mcp_server = 'com.example/weather' AND mcp_server.version = '1.0.0'");
-    expect(result.current.data).toEqual([{ trace_id: 'trace_1' }]);
-  });
+      expect(fetchAPI).toHaveBeenCalledTimes(1);
+      const [url, { body }] = jest.mocked(fetchAPI).mock.calls[0] as [string, { body: unknown }];
+      expect(url).toEqual('/ajax-api/3.0/mlflow/traces/search');
+      expect(JSON.parse(JSON.stringify(body))).toEqual({
+        search_workspace: true,
+        filter: "mcp_server = 'com.example/weather' AND mcp_server.version = '1.0.0'",
+        max_results: maxResults,
+      });
+      expect(result.current.data).toEqual([{ trace_id: 'trace_1' }]);
+    },
+  );
 
   test('uses filters to fetch traces', async () => {
     jest.mocked(fetchAPI).mockResolvedValueOnce({

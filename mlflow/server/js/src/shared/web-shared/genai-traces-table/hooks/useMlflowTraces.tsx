@@ -74,6 +74,7 @@ import { isV4TraceLocation } from '../utils/TraceLocationUtils';
 
 interface SearchMlflowTracesRequest {
   locations?: ModelTraceSearchLocation[];
+  search_workspace?: boolean;
   filter?: string;
   max_results: number;
   page_token?: string;
@@ -81,6 +82,12 @@ interface SearchMlflowTracesRequest {
   model_id?: string;
   sql_warehouse_id?: string;
 }
+
+// The backend rejects a search that names no locations unless it asks for the whole workspace.
+const getTraceSearchScope = (
+  locations?: ModelTraceSearchLocation[],
+): Pick<SearchMlflowTracesRequest, 'locations' | 'search_workspace'> =>
+  locations ? { locations } : { search_workspace: true };
 
 export const SEARCH_MLFLOW_TRACES_QUERY_KEY = 'searchMlflowTraces';
 const TRACE_ID_LOOKUP_QUERY_KEY = 'traceIdLookup';
@@ -703,7 +710,7 @@ export const searchMlflowTracesQueryFn = async ({
 
   while (allTraces.length < tracesLimit) {
     const payload: SearchMlflowTracesRequest = {
-      locations,
+      ...getTraceSearchScope(locations),
       filter,
       max_results: pageSize,
       order_by: orderBy,
@@ -813,7 +820,7 @@ const useSearchMlflowTracesInfinite = ({
       ],
       queryFn: async ({ signal, pageParam }) => {
         const payload: SearchMlflowTracesRequest = {
-          locations,
+          ...getTraceSearchScope(locations),
           filter,
           max_results: SEARCH_TRACES_INFINITE_PAGE_SIZE,
           order_by: orderBy,
